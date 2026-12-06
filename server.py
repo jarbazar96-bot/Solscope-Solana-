@@ -143,10 +143,21 @@ def helius_analyze():
         if len(_analysis_calls)>=30: return {'error':'Hourly analysis limit reached'}, 429
         _analysis_calls.append(now)
         try:
-            r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params={'api-key':key,'limit':100},timeout=15,allow_redirects=False)
-            if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}'},502
-            txs=r.json()
-            if not isinstance(txs,list): raise ValueError()
+            txs=[]; seen=set(); before=None
+            for page in range(5):
+                params={'api-key':key,'limit':100}
+                if before: params['before']=before
+                r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=5,allow_redirects=False)
+                if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}'},502
+                batch=r.json()
+                if not isinstance(batch,list): raise ValueError()
+                for t in batch:
+                    sig=t.get('signature')
+                    if sig and sig not in seen: seen.add(sig); txs.append(t)
+                if len(batch)<100: break
+                cursor=batch[-1].get('signature')
+                if not cursor or cursor==before: break
+                before=cursor
             result=analyze_sample(addr,txs)
         except (requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError):
             return {'error':'Helius analysis unavailable'},502
@@ -155,31 +166,50 @@ def helius_analyze():
 
 def analyze_sample(addr,txs):
     quote={'So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
-    lots=defaultdict(deque); holds=[]; mint_signals=0; swaps=0
+    lots=defaultdict(deque); holds=[]; mint_signals=0; swaps=0; buys=0; sells=0; unmatched=0; decoded=0
     valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
-    for t in sorted(valid,key=lambda t:t['timestamp']):
-        ts=t['timestamp']; typ=t.get('type')
-        if typ in ('TOKEN_MINT','CREATE_TOKEN') and t.get('feePayer')==addr: mint_signals+=1
-        changes=defaultdict(Decimal)
+    for t in sorted(reversed(valid),key=lambda t:t['timestamp']):
+        ts=t['timestamp']; typ=t.get('type'); event=(t.get('events') or {}).get('swap') or {}
+        is_swap=typ=='SWAP' or bool(event)
+        if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT') and t.get('feePayer')==addr: mint_signals+=1
+        balances=defaultdict(Decimal); transfers=defaultdict(Decimal); events=defaultdict(Decimal)
         for account in t.get('accountData') or []:
-            for b in account.get('tokenBalanceChanges') or []:
-                if b.get('userAccount')!=addr or not b.get('mint'): continue
-                raw=b.get('rawTokenAmount') or {}
-                changes[b['mint']]+=Decimal(raw['tokenAmount']).scaleb(-int(raw['decimals']))
-        if typ=='SWAP': swaps+=1
+            for v in account.get('tokenBalanceChanges') or []:
+                if v.get('userAccount')!=addr or not v.get('mint'): continue
+                raw=v.get('rawTokenAmount') or {}
+                balances[v['mint']]+=Decimal(raw['tokenAmount']).scaleb(-int(raw['decimals']))
+        for v in t.get('tokenTransfers') or []:
+            if not v.get('mint') or v.get('tokenAmount') is None: continue
+            n=Decimal(str(v['tokenAmount']))
+            if v.get('toUserAccount')==addr: transfers[v['mint']]+=n
+            if v.get('fromUserAccount')==addr: transfers[v['mint']]-=n
+        for field,sign in [('tokenInputs',-1),('tokenOutputs',1)]:
+            for v in event.get(field) or []:
+                if v.get('userAccount')!=addr or not v.get('mint'): continue
+                raw=v.get('rawTokenAmount') or {}
+                if 'tokenAmount' in raw: events[v['mint']]+=sign*Decimal(raw['tokenAmount']).scaleb(-int(raw['decimals']))
+        changes=dict(events); changes.update(transfers); changes.update(balances)
+        if is_swap:
+            swaps+=1
+            if any(d for m,d in changes.items() if m not in quote): decoded+=1
         for mint,delta in changes.items():
             if mint in quote or not delta: continue
             q=lots[mint]
             if delta>0:
-                q.append([delta,ts,typ=='SWAP'])
+                if is_swap: buys+=1
+                q.append([delta,ts,is_swap])
             else:
-                remaining=-delta; matched=[]
+                if is_swap: sells+=1
+                remaining=-delta; matched=[]; unknown=False
                 while remaining>0 and q:
                     lot=q[0]; n=min(remaining,lot[0]); remaining-=n; lot[0]-=n
                     if lot[2]: matched.append(ts-lot[1])
+                    else: unknown=True
                     if not lot[0]: q.popleft()
-                if typ=='SWAP' and remaining==0 and matched: holds.append(max(matched))
-    return {'sample_transactions':len(txs),'swaps':swaps,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds),'mint_signals':mint_signals,'oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+                if is_swap:
+                    if remaining==0 and matched and not unknown: holds.append(max(matched))
+                    else: unmatched+=1
+    return {'version':4,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
