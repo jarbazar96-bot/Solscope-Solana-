@@ -1,0 +1,260 @@
+import os
+import json
+import cloudscraper
+from flask import Flask, request, Response, send_file
+from urllib.parse import unquote, urlsplit
+import re
+
+app = Flask(__name__)
+
+scraper = cloudscraper.create_scraper(
+    browser={'browser': 'chrome', 'platform': 'windows', 'mobile': False}
+)
+
+HEADERS = {
+    'Referer':         'https://gmgn.ai/',
+    'Accept':          'application/json',
+    'Accept-Language': 'en-US,en;q=0.9',
+}
+
+@app.route('/')
+def index():
+    return send_file('wallet-tracker.html')
+
+def allowed_target(target):
+    try:
+        u = urlsplit(target)
+        return u.scheme == 'https' and u.netloc == 'gmgn.ai' and u.path.startswith('/defi/quotation/v1/') and not u.fragment
+    except ValueError:
+        return False
+
+@app.route('/proxy')
+def proxy():
+    target = unquote(request.query_string.decode('utf-8'))
+    if not allowed_target(target):
+        return {'error': 'invalid target'}, 400
+    try:
+        r = scraper.get(target, timeout=15, headers=HEADERS, allow_redirects=False)
+        return Response(
+            r.content, status=r.status_code,
+            content_type=r.headers.get('Content-Type', 'application/json'),
+            headers={'Access-Control-Allow-Origin': '*'}
+        )
+    except Exception as e:
+        return Response(
+            json.dumps({'error': str(e)}), status=502,
+            content_type='application/json',
+            headers={'Access-Control-Allow-Origin': '*'}
+        )
+
+# Debug endpoint: hit multiple known wallet stat URLs and return all raw responses
+# Usage: /debug?addr=8y83ZUQH8gsbYa9qEyYF6Wdqw3so7L9ThsWREuCVXWTr
+@app.route('/debug')
+def debug():
+    addr = request.args.get('addr', '')
+    if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}', addr):
+        return {'error': 'pass ?addr=WALLET_ADDRESS'}, 400
+
+    endpoints = {
+        'walletNew_7d':  f'https://gmgn.ai/defi/quotation/v1/smartmoney/sol/walletNew/{addr}?period=7d',
+        'walletNew_30d': f'https://gmgn.ai/defi/quotation/v1/smartmoney/sol/walletNew/{addr}?period=30d',
+        'wallet_stat_7d':  f'https://gmgn.ai/defi/quotation/v1/wallet_stat/sol/{addr}?period=7d',
+        'wallet_stat_30d': f'https://gmgn.ai/defi/quotation/v1/wallet_stat/sol/{addr}?period=30d',
+        'analysis_30d':  f'https://gmgn.ai/api/v1/wallet_analysis/sol/{addr}?period=30d',
+        'analysis_7d':   f'https://gmgn.ai/api/v1/wallet_analysis/sol/{addr}?period=7d',
+        'activity':      f'https://gmgn.ai/defi/quotation/v1/wallet_activity/sol/{addr}?limit=1',
+    }
+
+    results = {}
+    for name, url in endpoints.items():
+        try:
+            r = scraper.get(url, timeout=10, headers=HEADERS, allow_redirects=False)
+            try:
+                results[name] = {'status': r.status_code, 'data': r.json()}
+            except Exception:
+                results[name] = {'status': r.status_code, 'raw': r.text[:500]}
+        except Exception as e:
+            results[name] = {'error': str(e)}
+
+    return Response(
+        json.dumps(results, indent=2),
+        content_type='application/json',
+        headers={'Access-Control-Allow-Origin': '*'}
+    )
+
+@app.route('/proxy', methods=['OPTIONS'])
+def proxy_options():
+    return Response('', headers={
+        'Access-Control-Allow-Origin':  '*',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Headers': '*',
+    })
+
+# Helius connectivity test: never expose the RPC URL or API key.
+import requests
+import time
+from threading import Lock
+
+_health_lock = Lock()
+_health_cache = {"at": 0, "result": None}
+
+@app.route('/api/helius/status')
+def helius_status():
+    url = os.environ.get('HELIUS_RPC_URL', '').strip()
+    if not url:
+        return {'configured': False, 'connected': False}, 503
+    with _health_lock:
+        if time.monotonic() - _health_cache['at'] < 60 and _health_cache['result'] is not None:
+            result = _health_cache['result']
+        else:
+            try:
+                r = requests.post(url, json={'jsonrpc':'2.0','id':1,'method':'getHealth'}, timeout=10, allow_redirects=False)
+                r.raise_for_status()
+                connected = r.json().get('result') == 'ok'
+            except (requests.RequestException, ValueError):
+                connected = False
+            result = {'configured': True, 'connected': connected}
+            _health_cache.update(at=time.monotonic(), result=result)
+    return result, 200 if result['connected'] else 503
+
+from urllib.parse import parse_qs
+from collections import defaultdict, deque
+from decimal import Decimal
+from statistics import median
+
+_analysis_lock = Lock()
+_analysis_cache = {}
+_analysis_calls = deque()
+
+@app.route('/api/helius/analyze')
+def helius_analyze():
+    addr = request.args.get('addr', '')
+    if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}', addr):
+        return {'error':'Invalid wallet'}, 400
+    key = parse_qs(urlsplit(os.environ.get('HELIUS_RPC_URL','')).query).get('api-key',[''])[0]
+    if not key:
+        return {'error':'Helius API key not configured'}, 503
+    with _analysis_lock:
+        now = time.monotonic()
+        for a in list(_analysis_cache):
+            if now - _analysis_cache[a][0] >= 3600: del _analysis_cache[a]
+        if addr in _analysis_cache: return _analysis_cache[addr][1]
+        while _analysis_calls and now-_analysis_calls[0]>=3600: _analysis_calls.popleft()
+        if len(_analysis_calls)>=30: return {'error':'Hourly analysis limit reached'}, 429
+        _analysis_calls.append(now)
+        try:
+            txs=[]; seen=set(); before=None
+            for page in range(5):
+                params={'api-key':key,'limit':100}
+                if before: params['before']=before
+                r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=5,allow_redirects=False)
+                if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}'},502
+                batch=r.json()
+                if not isinstance(batch,list): raise ValueError()
+                for t in batch:
+                    sig=t.get('signature')
+                    if sig and sig not in seen: seen.add(sig); txs.append(t)
+                if len(batch)<100: break
+                cursor=batch[-1].get('signature')
+                if not cursor or cursor==before: break
+                before=cursor
+            result=analyze_sample(addr,txs)
+            result.update(trace_receipts(addr,txs,key))
+        except (requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError):
+            return {'error':'Helius analysis unavailable'},502
+        _analysis_cache[addr]=(now,result)
+        return result
+
+def analyze_sample(addr,txs):
+    quote={'So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
+    lots=defaultdict(deque); holds=[]; mint_signals=0; swaps=0; buys=0; sells=0; unmatched=0; decoded=0
+    origins=defaultdict(int); evidence=[]; partial=0; partial_holds=[]
+    valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
+    for t in sorted(reversed(valid),key=lambda t:t['timestamp']):
+        ts=t['timestamp']; typ=t.get('type'); event=(t.get('events') or {}).get('swap') or {}
+        is_swap=typ=='SWAP' or bool(event)
+        if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','MINT_TO') and t.get('feePayer')==addr:
+            mint_signals+=1
+            evidence.append({'signature':t.get('signature'),'type':typ,'reason':'fee_payer_on_mint_related_transaction'})
+        balances=defaultdict(Decimal); transfers=defaultdict(Decimal); events=defaultdict(Decimal)
+        for account in t.get('accountData') or []:
+            for v in account.get('tokenBalanceChanges') or []:
+                if v.get('userAccount')!=addr or not v.get('mint'): continue
+                raw=v.get('rawTokenAmount') or {}
+                balances[v['mint']]+=Decimal(raw['tokenAmount']).scaleb(-int(raw['decimals']))
+        for v in t.get('tokenTransfers') or []:
+            if not v.get('mint') or v.get('tokenAmount') is None: continue
+            n=Decimal(str(v['tokenAmount']))
+            if v.get('toUserAccount')==addr: transfers[v['mint']]+=n
+            if v.get('fromUserAccount')==addr: transfers[v['mint']]-=n
+        for field,sign in [('tokenInputs',-1),('tokenOutputs',1)]:
+            for v in event.get(field) or []:
+                if v.get('userAccount')!=addr or not v.get('mint'): continue
+                raw=v.get('rawTokenAmount') or {}
+                if 'tokenAmount' in raw: events[v['mint']]+=sign*Decimal(raw['tokenAmount']).scaleb(-int(raw['decimals']))
+        changes=dict(events); changes.update(transfers); changes.update(balances)
+        if is_swap:
+            swaps+=1
+            if any(d for m,d in changes.items() if m not in quote): decoded+=1
+        for mint,delta in changes.items():
+            if mint in quote or not delta: continue
+            q=lots[mint]
+            if delta>0:
+                if is_swap: buys+=1
+                origin='swap' if is_swap else ('mint_related' if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','MINT_TO') else 'non_swap_receipt')
+                q.append([delta,ts,origin])
+            else:
+                if is_swap: sells+=1
+                remaining=-delta; matched=[]; unknown=False; sale_origins=set()
+                while remaining>0 and q:
+                    lot=q[0]; n=min(remaining,lot[0]); remaining-=n; lot[0]-=n
+                    sale_origins.add(lot[2])
+                    if lot[2]=='swap': matched.append(ts-lot[1])
+                    else: unknown=True
+                    if not lot[0]: q.popleft()
+                if is_swap:
+                    if remaining==0 and matched and not unknown: holds.append(max(matched))
+                    else:
+                        unmatched+=1
+                        if remaining>0: sale_origins.add('unobserved_inventory')
+                        if matched:
+                            partial+=1; partial_holds.append(max(matched))
+                    for origin in sale_origins: origins[origin]+=1
+    return {'version':5,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+
+def trace_receipts(addr, txs, key):
+    # Bound additional requests to two token histories per analysis.
+    candidates = defaultdict(set)
+    sold = set()
+    for t in txs:
+        if t.get('transactionError'): continue
+        swap = t.get('type') == 'SWAP' or bool((t.get('events') or {}).get('swap'))
+        for v in t.get('tokenTransfers') or []:
+            mint = v.get('mint')
+            if not mint or mint in ('So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'): continue
+            if swap and v.get('fromUserAccount') == addr: sold.add(mint)
+            if not swap and v.get('toUserAccount') == addr:
+                sender = v.get('fromUserAccount')
+                if sender and sender != addr: candidates[mint].add(sender)
+    candidates = {m: sorted(s) for m,s in candidates.items() if m in sold}
+    evidence = []
+    checked = 0
+    errors = 0
+    for mint, senders in list(candidates.items())[:2]:
+        try:
+            r = requests.get(f'https://api.helius.xyz/v0/addresses/{mint}/transactions', params={'api-key':key,'limit':100},timeout=3,allow_redirects=False)
+            if r.status_code != 200: errors += 1; continue
+            batch = r.json()
+            if not isinstance(batch,list): errors += 1; continue
+            checked += 1
+            for t in batch:
+                if t.get('transactionError') or t.get('type') not in ('CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','TOKEN_MINT','MINT_TO'): continue
+                payer = t.get('feePayer')
+                if payer == addr or payer in senders:
+                    evidence.append({'mint':mint,'fee_payer':payer,'signature':t.get('signature'),'type':t.get('type'),'relationship':'wallet' if payer==addr else 'receipt_sender','reason':'mint_related_fee_payer_not_verified_creator'})
+        except (requests.RequestException, ValueError, TypeError, AttributeError): errors += 1
+    return {'version':6,'receipt_sender_candidates':dict(list(candidates.items())[:20]),'receipt_candidate_mints':len(candidates),'mint_histories_checked':checked,'mint_history_errors':errors,'mint_history_evidence':evidence[:20],'mint_history_scope':'latest_100_per_mint_max_2_mints','creator_verified':False,'receipt_origin_status':'mint_related_link_suspected' if evidence else 'unknown'}
+
+if __name__ == '__main__':
+    port = int(os.environ.get('PORT', 8080))
+    app.run(host='0.0.0.0', port=port)
