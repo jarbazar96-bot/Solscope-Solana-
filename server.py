@@ -2,7 +2,8 @@ import os
 import json
 import cloudscraper
 from flask import Flask, request, Response, send_file
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
+import re
 
 app = Flask(__name__)
 
@@ -20,13 +21,20 @@ HEADERS = {
 def index():
     return send_file('wallet-tracker.html')
 
+def allowed_target(target):
+    try:
+        u = urlsplit(target)
+        return u.scheme == 'https' and u.netloc == 'gmgn.ai' and u.path.startswith('/defi/quotation/v1/') and not u.fragment
+    except ValueError:
+        return False
+
 @app.route('/proxy')
 def proxy():
     target = unquote(request.query_string.decode('utf-8'))
-    if not target.startswith('https://'):
+    if not allowed_target(target):
         return {'error': 'invalid target'}, 400
     try:
-        r = scraper.get(target, timeout=15, headers=HEADERS)
+        r = scraper.get(target, timeout=15, headers=HEADERS, allow_redirects=False)
         return Response(
             r.content, status=r.status_code,
             content_type=r.headers.get('Content-Type', 'application/json'),
@@ -44,7 +52,7 @@ def proxy():
 @app.route('/debug')
 def debug():
     addr = request.args.get('addr', '')
-    if not addr:
+    if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}', addr):
         return {'error': 'pass ?addr=WALLET_ADDRESS'}, 400
 
     endpoints = {
@@ -60,7 +68,7 @@ def debug():
     results = {}
     for name, url in endpoints.items():
         try:
-            r = scraper.get(url, timeout=10, headers=HEADERS)
+            r = scraper.get(url, timeout=10, headers=HEADERS, allow_redirects=False)
             try:
                 results[name] = {'status': r.status_code, 'data': r.json()}
             except Exception:
