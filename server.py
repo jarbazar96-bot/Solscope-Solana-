@@ -90,6 +90,33 @@ def proxy_options():
         'Access-Control-Allow-Headers': '*',
     })
 
+# Helius connectivity test: never expose the RPC URL or API key.
+import requests
+import time
+from threading import Lock
+
+_health_lock = Lock()
+_health_cache = {"at": 0, "result": None}
+
+@app.route('/api/helius/status')
+def helius_status():
+    url = os.environ.get('HELIUS_RPC_URL', '').strip()
+    if not url:
+        return {'configured': False, 'connected': False}, 503
+    with _health_lock:
+        if time.monotonic() - _health_cache['at'] < 60 and _health_cache['result'] is not None:
+            result = _health_cache['result']
+        else:
+            try:
+                r = requests.post(url, json={'jsonrpc':'2.0','id':1,'method':'getHealth'}, timeout=10, allow_redirects=False)
+                r.raise_for_status()
+                connected = r.json().get('result') == 'ok'
+            except (requests.RequestException, ValueError):
+                connected = False
+            result = {'configured': True, 'connected': connected}
+            _health_cache.update(at=time.monotonic(), result=result)
+    return result, 200 if result['connected'] else 503
+
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
     app.run(host='0.0.0.0', port=port)
