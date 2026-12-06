@@ -159,7 +159,7 @@ def helius_analyze():
                 if not cursor or cursor==before: break
                 before=cursor
             result=analyze_sample(addr,txs)
-            result.update(trace_receipts(addr,txs,key))
+            # Creator tracing deferred while validating holding time.
         except (requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError):
             return {'error':'Helius analysis unavailable'},502
         _analysis_cache[addr]=(now,result)
@@ -169,6 +169,7 @@ def analyze_sample(addr,txs):
     quote={'So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
     lots=defaultdict(deque); holds=[]; mint_signals=0; swaps=0; buys=0; sells=0; unmatched=0; decoded=0
     origins=defaultdict(int); evidence=[]; partial=0; partial_holds=[]
+    receipt_holds=[]; inferred=0; weighted_holds=[]; receipt_sales=0
     valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
     for t in sorted(reversed(valid),key=lambda t:t['timestamp']):
         ts=t['timestamp']; typ=t.get('type'); event=(t.get('events') or {}).get('swap') or {}
@@ -192,7 +193,17 @@ def analyze_sample(addr,txs):
                 if v.get('userAccount')!=addr or not v.get('mint'): continue
                 raw=v.get('rawTokenAmount') or {}
                 if 'tokenAmount' in raw: events[v['mint']]+=sign*Decimal(raw['tokenAmount']).scaleb(-int(raw['decimals']))
-        changes=dict(events); changes.update(transfers); changes.update(balances)
+        changes=dict(events); changes.update({m:d for m,d in transfers.items() if d}); changes.update({m:d for m,d in balances.items() if d})
+        native=Decimal(0)
+        for v in t.get('nativeTransfers') or []:
+            n=Decimal(str(v.get('amount') or 0)) / Decimal(10**9)
+            if v.get('toUserAccount')==addr: native+=n
+            if v.get('fromUserAccount')==addr: native-=n
+        quote_legs=[d for m,d in changes.items() if m in quote and d] or ([native] if native else [])
+        nonquote=[d for m,d in changes.items() if m not in quote and d]
+        # Inference is heuristic: exclude mint operations and require one asset leg.
+        if not is_swap and typ not in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','MINT_TO') and len(nonquote)==1 and quote_legs and all(nonquote[0]*d<0 for d in quote_legs) and any(abs(d)>=Decimal('0.001') for d in quote_legs):
+            is_swap=True; inferred+=1
         if is_swap:
             swaps+=1
             if any(d for m,d in changes.items() if m not in quote): decoded+=1
@@ -205,22 +216,27 @@ def analyze_sample(addr,txs):
                 q.append([delta,ts,origin])
             else:
                 if is_swap: sells+=1
-                remaining=-delta; matched=[]; unknown=False; sale_origins=set()
+                remaining=-delta; matched=[]; unknown=False; sale_origins=set(); bought_qty=Decimal(0); bought_age=Decimal(0); received_qty=Decimal(0); received_age=Decimal(0)
                 while remaining>0 and q:
                     lot=q[0]; n=min(remaining,lot[0]); remaining-=n; lot[0]-=n
                     sale_origins.add(lot[2])
-                    if lot[2]=='swap': matched.append(ts-lot[1])
-                    else: unknown=True
+                    if lot[2]=='swap':
+                        matched.append(ts-lot[1]); bought_qty+=n; bought_age+=n*Decimal(str(ts-lot[1]))
+                    else:
+                        unknown=True; received_qty+=n; received_age+=n*Decimal(str(ts-lot[1]))
                     if not lot[0]: q.popleft()
                 if is_swap:
-                    if remaining==0 and matched and not unknown: holds.append(max(matched))
+                    if received_qty:
+                        receipt_sales+=1; receipt_holds.append(float(received_age/received_qty))
+                    if bought_qty: weighted_holds.append(float(bought_age/bought_qty))
+                    if remaining==0 and matched and not unknown: holds.append(float(bought_age/bought_qty))
                     else:
                         unmatched+=1
                         if remaining>0: sale_origins.add('unobserved_inventory')
                         if matched:
-                            partial+=1; partial_holds.append(max(matched))
+                            partial+=1; partial_holds.append(float(bought_age/bought_qty))
                     for origin in sale_origins: origins[origin]+=1
-    return {'version':5,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+    return {'version':7,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 def trace_receipts(addr, txs, key):
     # Bound additional requests to two token histories per analysis.
