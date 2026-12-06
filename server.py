@@ -167,11 +167,14 @@ def helius_analyze():
 def analyze_sample(addr,txs):
     quote={'So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
     lots=defaultdict(deque); holds=[]; mint_signals=0; swaps=0; buys=0; sells=0; unmatched=0; decoded=0
+    origins=defaultdict(int); evidence=[]; partial=0; partial_holds=[]
     valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
     for t in sorted(reversed(valid),key=lambda t:t['timestamp']):
         ts=t['timestamp']; typ=t.get('type'); event=(t.get('events') or {}).get('swap') or {}
         is_swap=typ=='SWAP' or bool(event)
-        if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT') and t.get('feePayer')==addr: mint_signals+=1
+        if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','MINT_TO') and t.get('feePayer')==addr:
+            mint_signals+=1
+            evidence.append({'signature':t.get('signature'),'type':typ,'reason':'fee_payer_on_mint_related_transaction'})
         balances=defaultdict(Decimal); transfers=defaultdict(Decimal); events=defaultdict(Decimal)
         for account in t.get('accountData') or []:
             for v in account.get('tokenBalanceChanges') or []:
@@ -197,19 +200,26 @@ def analyze_sample(addr,txs):
             q=lots[mint]
             if delta>0:
                 if is_swap: buys+=1
-                q.append([delta,ts,is_swap])
+                origin='swap' if is_swap else ('mint_related' if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','MINT_TO') else 'non_swap_receipt')
+                q.append([delta,ts,origin])
             else:
                 if is_swap: sells+=1
-                remaining=-delta; matched=[]; unknown=False
+                remaining=-delta; matched=[]; unknown=False; sale_origins=set()
                 while remaining>0 and q:
                     lot=q[0]; n=min(remaining,lot[0]); remaining-=n; lot[0]-=n
-                    if lot[2]: matched.append(ts-lot[1])
+                    sale_origins.add(lot[2])
+                    if lot[2]=='swap': matched.append(ts-lot[1])
                     else: unknown=True
                     if not lot[0]: q.popleft()
                 if is_swap:
                     if remaining==0 and matched and not unknown: holds.append(max(matched))
-                    else: unmatched+=1
-    return {'version':4,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+                    else:
+                        unmatched+=1
+                        if remaining>0: sale_origins.add('unobserved_inventory')
+                        if matched:
+                            partial+=1; partial_holds.append(max(matched))
+                    for origin in sale_origins: origins[origin]+=1
+    return {'version':5,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
