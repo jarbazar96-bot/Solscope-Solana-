@@ -159,6 +159,7 @@ def helius_analyze():
                 if not cursor or cursor==before: break
                 before=cursor
             result=analyze_sample(addr,txs)
+            result.update(trace_receipts(addr,txs,key))
         except (requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError):
             return {'error':'Helius analysis unavailable'},502
         _analysis_cache[addr]=(now,result)
@@ -220,6 +221,39 @@ def analyze_sample(addr,txs):
                             partial+=1; partial_holds.append(max(matched))
                     for origin in sale_origins: origins[origin]+=1
     return {'version':5,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+
+def trace_receipts(addr, txs, key):
+    # Bound additional requests to two token histories per analysis.
+    candidates = defaultdict(set)
+    sold = set()
+    for t in txs:
+        if t.get('transactionError'): continue
+        swap = t.get('type') == 'SWAP' or bool((t.get('events') or {}).get('swap'))
+        for v in t.get('tokenTransfers') or []:
+            mint = v.get('mint')
+            if not mint or mint in ('So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'): continue
+            if swap and v.get('fromUserAccount') == addr: sold.add(mint)
+            if not swap and v.get('toUserAccount') == addr:
+                sender = v.get('fromUserAccount')
+                if sender and sender != addr: candidates[mint].add(sender)
+    candidates = {m: sorted(s) for m,s in candidates.items() if m in sold}
+    evidence = []
+    checked = 0
+    errors = 0
+    for mint, senders in list(candidates.items())[:2]:
+        try:
+            r = requests.get(f'https://api.helius.xyz/v0/addresses/{mint}/transactions', params={'api-key':key,'limit':100},timeout=3,allow_redirects=False)
+            if r.status_code != 200: errors += 1; continue
+            batch = r.json()
+            if not isinstance(batch,list): errors += 1; continue
+            checked += 1
+            for t in batch:
+                if t.get('transactionError') or t.get('type') not in ('CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','TOKEN_MINT','MINT_TO'): continue
+                payer = t.get('feePayer')
+                if payer == addr or payer in senders:
+                    evidence.append({'mint':mint,'fee_payer':payer,'signature':t.get('signature'),'type':t.get('type'),'relationship':'wallet' if payer==addr else 'receipt_sender','reason':'mint_related_fee_payer_not_verified_creator'})
+        except (requests.RequestException, ValueError, TypeError, AttributeError): errors += 1
+    return {'version':6,'receipt_sender_candidates':dict(list(candidates.items())[:20]),'receipt_candidate_mints':len(candidates),'mint_histories_checked':checked,'mint_history_errors':errors,'mint_history_evidence':evidence[:20],'mint_history_scope':'latest_100_per_mint_max_2_mints','creator_verified':False,'receipt_origin_status':'mint_related_link_suspected' if evidence else 'unknown'}
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
