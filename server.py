@@ -93,6 +93,8 @@ def proxy_options():
 # Helius connectivity test: never expose the RPC URL or API key.
 import requests
 import time
+import sqlite3
+import math
 from threading import Lock
 
 _health_lock = Lock()
@@ -125,6 +127,14 @@ from statistics import median
 _analysis_lock = Lock()
 _analysis_cache = {}
 _analysis_calls = deque()
+CACHE_TTL = 7 * 86400
+DB_PATH = os.environ.get('HELIUS_CACHE_DB', '/data/helius.sqlite3' if os.path.isdir('/data') else 'helius.sqlite3')
+def analysis_db():
+    db = sqlite3.connect(DB_PATH, timeout=10)
+    db.execute('CREATE TABLE IF NOT EXISTS analyses (addr TEXT PRIMARY KEY, at REAL, result TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS calls (at REAL)')
+    return db
+
 
 @app.route('/api/helius/analyze')
 def helius_analyze():
@@ -135,19 +145,24 @@ def helius_analyze():
     if not key:
         return {'error':'Helius API key not configured'}, 503
     with _analysis_lock:
-        now = time.monotonic()
-        for a in list(_analysis_cache):
-            if now - _analysis_cache[a][0] >= 3600: del _analysis_cache[a]
-        if addr in _analysis_cache: return _analysis_cache[addr][1]
-        while _analysis_calls and now-_analysis_calls[0]>=3600: _analysis_calls.popleft()
-        if len(_analysis_calls)>=30: return {'error':'Hourly analysis limit reached'}, 429
-        _analysis_calls.append(now)
+        now = time.time()
+        with analysis_db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
+            if row and now-row[0]<CACHE_TTL:
+                cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
+            db.execute('DELETE FROM calls WHERE at<=?', (now-3600,))
+            count, oldest = db.execute('SELECT COUNT(*), MIN(at) FROM calls').fetchone()
+            if count>=30:
+                return {'error':'Hourly analysis limit reached','retry_after':max(1,math.ceil(oldest+3600-now))},429
+            db.execute('INSERT INTO calls VALUES (?)',(now,))
         try:
             txs=[]; seen=set(); before=None
             for page in range(5):
                 params={'api-key':key,'limit':100}
                 if before: params['before']=before
                 r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=5,allow_redirects=False)
+                if r.status_code == 429: return {'error':'Helius rate limit','retry_after':60},429
                 if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}'},502
                 batch=r.json()
                 if not isinstance(batch,list): raise ValueError()
@@ -162,7 +177,9 @@ def helius_analyze():
             # Creator tracing deferred while validating holding time.
         except (requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError):
             return {'error':'Helius analysis unavailable'},502
-        _analysis_cache[addr]=(now,result)
+        result['analyzed_at']=time.time()
+        with analysis_db() as db:
+            db.execute('INSERT OR REPLACE INTO analyses VALUES (?,?,?)',(addr,result['analyzed_at'],json.dumps(result)))
         return result
 
 def analyze_sample(addr,txs):
