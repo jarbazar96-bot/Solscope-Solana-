@@ -149,7 +149,7 @@ def helius_analyze():
         with analysis_db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
-            if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==10:
+            if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==11:
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
             db.execute('DELETE FROM calls WHERE at<=?', (now-3600,))
             count, oldest = db.execute('SELECT COUNT(*), MIN(at) FROM calls').fetchone()
@@ -184,7 +184,7 @@ def helius_analyze():
 
 def analyze_sample(addr,txs):
     quote={'So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
-    lots=defaultdict(deque); holds=[]; mint_signals=0; swaps=0; buys=0; sells=0; unmatched=0; decoded=0
+    lots=defaultdict(deque); holds=[]; mint_signals=0; receipt_legs=0; outgoing_legs=0; bought_mints=set(); swaps=0; buys=0; sells=0; unmatched=0; decoded=0
     origins=defaultdict(int); evidence=[]; partial=0; partial_holds=[]
     min_lot_ages=[]; receipt_holds=[]; inferred=0; weighted_holds=[]; receipt_sales=0
     valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
@@ -228,11 +228,13 @@ def analyze_sample(addr,txs):
             if mint in quote or not delta: continue
             q=lots[mint]
             if delta>0:
-                if is_swap: buys+=1
+                if is_swap: buys+=1; bought_mints.add(mint)
+                else: receipt_legs+=1
                 origin='swap' if is_swap else ('mint_related' if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','MINT_TO') else 'non_swap_receipt')
                 q.append([delta,ts,origin])
             else:
                 if is_swap: sells+=1
+                else: outgoing_legs+=1
                 remaining=-delta; matched=[]; unknown=False; sale_origins=set(); bought_qty=Decimal(0); bought_age=Decimal(0); received_qty=Decimal(0); received_age=Decimal(0)
                 while remaining>0 and q:
                     lot=q[0]; n=min(remaining,lot[0]); remaining-=n; lot[0]-=n
@@ -255,7 +257,7 @@ def analyze_sample(addr,txs):
                         if matched:
                             partial+=1; partial_holds.append(float(bought_age/bought_qty))
                     for origin in sale_origins: origins[origin]+=1
-    return {'version':10,'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+    return {'version':11,'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 def trace_receipts(addr, txs, key):
     # Bound additional requests to two token histories per analysis.
