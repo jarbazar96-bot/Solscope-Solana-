@@ -132,8 +132,16 @@ DB_PATH = os.environ.get('HELIUS_CACHE_DB', '/data/helius.sqlite3' if os.path.is
 def analysis_db():
     db = sqlite3.connect(DB_PATH, timeout=10)
     db.execute('CREATE TABLE IF NOT EXISTS analyses (addr TEXT PRIMARY KEY, at REAL, result TEXT)')
-    db.execute('CREATE TABLE IF NOT EXISTS calls (at REAL)')
+    db.execute('CREATE TABLE IF NOT EXISTS usage (at REAL, endpoint TEXT)')
     return db
+
+
+@app.route('/api/helius/usage')
+def helius_usage():
+    with analysis_db() as db:
+        total=db.execute('SELECT COUNT(*) FROM usage').fetchone()[0]
+        recent=db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]
+    return {'analysis_requests_total':total,'analysis_requests_24h':recent,'credits_verified':False}
 
 
 @app.route('/api/helius/analyze')
@@ -151,17 +159,13 @@ def helius_analyze():
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
             if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==16:
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
-            db.execute('DELETE FROM calls WHERE at<=?', (now-86400,))
-            for window, limit, label in ((86400, int(os.environ.get('HELIUS_DAILY_LIMIT', '150')), 'Daily'), (3600, int(os.environ.get('HELIUS_HOURLY_LIMIT', '150')), 'Hourly')):
-                count, oldest = db.execute('SELECT COUNT(*), MIN(at) FROM calls WHERE at>?', (now-window,)).fetchone()
-                if count >= limit:
-                    return {'error':label+' analysis limit reached','retry_after':max(1,math.ceil(oldest+window-now))},429
-            db.execute('INSERT INTO calls VALUES (?)',(now,))
         try:
             txs=[]; seen=set(); before=None
             for page in range(5):
                 params={'api-key':key,'limit':100}
                 if before: params['before']=before
+                with analysis_db() as db:
+                    db.execute('INSERT INTO usage VALUES (?,?)',(time.time(),'enhanced_transactions'))
                 r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=5,allow_redirects=False)
                 if r.status_code == 429: return {'error':'Helius rate limit','retry_after':60},429
                 if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}'},502
