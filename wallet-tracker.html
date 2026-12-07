@@ -324,10 +324,10 @@
     <div class="trending-notice">
       <div class="tn-icon">⚠️</div>
       <div class="tn-text">
-        <strong>Addresses only — no stats.</strong> GMGN's trending buyer endpoint returns wallet addresses and tags but no PnL, win rate, or hold time. Kept here separately so Smart Money stats stay accurate. Click GMGN ↗ to view any wallet's full profile.
+        <strong>Trending research.</strong> Fetch GMGN profiles before selecting Helius candidates. Unknown metrics remain unknown.
       </div>
     </div>
-    <div class="toolbar">
+<div style="margin:12px 0"><strong>V18 — Trending research</strong><p>GMGN first; blank = no limit. Missing values fail active filters. Results cached 24h.</p><div class="filter-grid"><label>Min 7D realized PnL ($)<br><input class="fi fi-md tfilter" id="t18p7" inputmode="decimal" oninput="previewT18()"></label><label>Min 30D realized PnL ($)<br><input class="fi fi-md tfilter" id="t18p30" inputmode="decimal" oninput="previewT18()"></label><label>Min 7D return (%)<br><input class="fi fi-md tfilter" id="t18r7" inputmode="decimal" oninput="previewT18()"></label><label>Min 30D return (%)<br><input class="fi fi-md tfilter" id="t18r30" inputmode="decimal" oninput="previewT18()"></label><label>Min 7D buys<br><input class="fi fi-md tfilter" id="t18bmin" inputmode="decimal" oninput="previewT18()"></label><label>Max 7D buys<br><input class="fi fi-md tfilter" id="t18bmax" inputmode="decimal" oninput="previewT18()"></label><label>Max 7D trades<br><input class="fi fi-md tfilter" id="t18tmax" inputmode="decimal" oninput="previewT18()"></label><label>Max 7D sells / buys<br><input class="fi fi-md tfilter" id="t18ratio" inputmode="decimal" oninput="previewT18()"></label><label>Max last active age (hours)<br><input class="fi fi-md tfilter" id="t18age" inputmode="decimal" oninput="previewT18()"></label><label><input type="checkbox" id="t18sniper" onchange="previewT18()"> Exclude sniper tags</label><label><input type="checkbox" id="t18bot" onchange="previewT18()"> Exclude bot tags</label><label><input type="checkbox" id="t18creator" onchange="previewT18()"> Exclude creator tags</label></div><button class="btn btn-teal" id="t18scan" onclick="scanT18()">Fetch Trending Stats</button> <button class="btn btn-ghost" onclick="stopT18=true">Stop</button> <button class="btn btn-teal" onclick="promoteT18()">Send Selected to Helius</button><p id="t18status"></p><p id="t18preview"></p></div>    <div class="toolbar">
       <input class="fi fi-lg" id="tSearch" placeholder="search address…" oninput="renderTrending()" />
       <span class="count-badge" id="tBadge">0 wallets</span>
       <button class="btn btn-ghost btn-sm" onclick="clearTrending()">Clear</button>
@@ -767,7 +767,7 @@ function showRejected(){document.getElementById('rejectReasons').textContent=rej
 function normalizeDigits(value) {
  return String(value).replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-0x06F0)).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-0x0660)).replace(/٫/g,'.').replace(/٬/g,'');
 }
-const numericSelector = '.v2filter,.hfilter,.qfilter,#fPnlMin,#fPnlMax,#fWrMin,#fWrMax,#fHoldMin,#fHoldMax,#fTradesMin,#fTradesMax,#cfgMinWr,#cfgMinPnl,#cfgMinTrades';
+const numericSelector = '.tfilter,.v2filter,.hfilter,.qfilter,#fPnlMin,#fPnlMax,#fWrMin,#fWrMax,#fHoldMin,#fHoldMax,#fTradesMin,#fTradesMax,#cfgMinWr,#cfgMinPnl,#cfgMinTrades';
 function normalizeNumericInputs(){document.querySelectorAll(numericSelector).forEach(e=>{const v=normalizeDigits(e.value);if(v!==e.value)e.value=v;});}
 document.addEventListener('input',e=>{if(e.target.matches(numericSelector)){const v=normalizeDigits(e.target.value);if(v!==e.target.value)e.target.value=v;}},true);
 
@@ -1046,9 +1046,22 @@ async function analyzeFiltered(){
  }finally{btn.disabled=false;updateHeliusProgress();}
 }
 
+
+let stopT18=false;
+function t18fresh(w){return w._t18 && Date.now()-w._t18.at<86400000;}
+function t18parse(raw){
+ const periods={}; for(const p of ['1d','7d','30d']){const d=parsePeriodData(raw,p); if(p==='7d'){d.winrate=knownNumber(raw.winrate_7d??raw.winrate);const h=knownNumber(raw.avg_holding_peroid);if(d.holdMins===null&&h!==null)d.holdMins=h/60;} periods[p]=d;}
+ const d=periods['7d'], r7=knownNumber(raw.pnl_7d),r30=knownNumber(raw.pnl_30d);
+ return {at:Date.now(),periods,p7:d.pnl,p30:periods['30d'].pnl,r7:r7===null?null:r7*100,r30:r30===null?null:r30*100,bmin:d.buys,bmax:d.buys,tmax:d.trades,ratio:d.buys>0&&d.sells!==null?d.sells/d.buys:null,last:knownNumber(raw.last_active_timestamp),tags:Array.isArray(raw.tags)?raw.tags.filter(x=>typeof x==='string'):[]};
+}
+function t18selected(){normalizeNumericInputs();return [...new Map(trending.map(w=>[w.address,w])).values()].filter(w=>{if(!t18fresh(w))return false;const d=w._t18;const tags=[...(w.tags||[]),...d.tags].join(' ').toLowerCase();for(const [k,re] of [['sniper',/sniper/],['bot',/bot/],['creator',/creator|dev_token|developer/]])if(document.getElementById('t18'+k).checked&&re.test(tags))return false;for(const k of ['p7','p30','r7','r30','bmin','bmax','tmax','ratio','age']){const v=document.getElementById('t18'+k).value.trim();if(!v)continue;const n=Number(v),x=k==='age'?(d.last>0?(Date.now()/1000-d.last)/3600:null):d[k];if(!Number.isFinite(n)||!Number.isFinite(x)||(['bmax','tmax','ratio','age'].includes(k)?x>n:x<n))return false;}return true;});}
+function previewT18(){document.getElementById('t18preview').textContent=`Fresh profiles: ${trending.filter(t18fresh).length} / ${trending.length} | Selected: ${t18selected().length}`;}
+async function scanT18(){const btn=document.getElementById('t18scan'),status=document.getElementById('t18status');if(btn.disabled)return;btn.disabled=true;stopT18=false;let done=0,failed=0;const queue=[...new Map(trending.map(w=>[w.address,w])).values()].filter(w=>!t18fresh(w));try{for(const w of queue){if(stopT18)break;try{const j=await pf(`https://gmgn.ai/defi/quotation/v1/smartmoney/sol/walletNew/${encodeURIComponent(w.address)}?period=7d`);if(j.code!==0||!j.data||typeof j.data!=='object'||!['buy_7d','realized_profit_7d'].some(k=>k in j.data))throw Error('Missing profile');w._t18=t18parse(j.data);done++;saveTrending();}catch(e){failed++;if(/429|403/.test(e.message)){status.textContent='GMGN rate limit/access error; resume later';return;}}status.textContent=`Fetched ${done} / ${queue.length}; failed ${failed}`;previewT18();await sleep(650);}}finally{btn.disabled=false;previewT18();renderTrending();}}
+function promoteT18(){const selected=t18selected();if(!selected.length){toast('No selected profiles');return;}let added=0;for(const t of selected){if(wallets.some(w=>w.address===t.address))continue;const d=t._t18.periods[smartPeriod];const w=mkWallet(t.address,d.pnl,d.winrate,d.holdMins,d.trades,'trending',t._t18.periods);captureTags(w,{tags:[...(t.tags||[]),...t._t18.tags]});w.lastActive=t._t18.last===null?null:t._t18.last*1000;wallets.push(w);added++;}save();applyFilters();badges();switchTab('smart');toast(`${added} new candidates; review Smart Money filters before Helius`);}
+
 // ── Boot ──────────────────────────────────────────────────────
 ['solscope3','solscope4','solscope5','solscope6','solscope7','solscope8','solscope9','solscope10','solscope11','ss11','ss11t'].forEach(k=>localStorage.removeItem(k));
-updateHeliusUsage(); load(); setSmartPeriod(smartPeriod); setCAPeriod(caPeriod); applyFilters(); renderTrending(); badges();
+updateHeliusUsage(); load(); setSmartPeriod(smartPeriod); setCAPeriod(caPeriod); applyFilters(); renderTrending(); badges(); previewT18();
 </script>
 </body>
 </html>
