@@ -151,10 +151,11 @@ def helius_analyze():
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
             if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==11:
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
-            db.execute('DELETE FROM calls WHERE at<=?', (now-3600,))
-            count, oldest = db.execute('SELECT COUNT(*), MIN(at) FROM calls').fetchone()
-            if count>=30:
-                return {'error':'Hourly analysis limit reached','retry_after':max(1,math.ceil(oldest+3600-now))},429
+            db.execute('DELETE FROM calls WHERE at<=?', (now-86400,))
+            for window, limit, label in ((86400, int(os.environ.get('HELIUS_DAILY_LIMIT', '150')), 'Daily'), (3600, int(os.environ.get('HELIUS_HOURLY_LIMIT', '150')), 'Hourly')):
+                count, oldest = db.execute('SELECT COUNT(*), MIN(at) FROM calls WHERE at>?', (now-window,)).fetchone()
+                if count >= limit:
+                    return {'error':label+' analysis limit reached','retry_after':max(1,math.ceil(oldest+window-now))},429
             db.execute('INSERT INTO calls VALUES (?)',(now,))
         try:
             txs=[]; seen=set(); before=None
