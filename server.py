@@ -149,7 +149,7 @@ def helius_analyze():
         with analysis_db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
-            if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==11:
+            if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==16:
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
             db.execute('DELETE FROM calls WHERE at<=?', (now-86400,))
             for window, limit, label in ((86400, int(os.environ.get('HELIUS_DAILY_LIMIT', '150')), 'Daily'), (3600, int(os.environ.get('HELIUS_HOURLY_LIMIT', '150')), 'Hourly')):
@@ -188,6 +188,7 @@ def analyze_sample(addr,txs):
     lots=defaultdict(deque); holds=[]; mint_signals=0; receipt_legs=0; outgoing_legs=0; bought_mints=set(); swaps=0; buys=0; sells=0; unmatched=0; decoded=0
     origins=defaultdict(int); evidence=[]; partial=0; partial_holds=[]
     min_lot_ages=[]; receipt_holds=[]; inferred=0; weighted_holds=[]; receipt_sales=0
+    first_buy={}; first_sell={}; matched_mints=set(); early_mints=set()
     valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
     for t in sorted(reversed(valid),key=lambda t:t['timestamp']):
         ts=t['timestamp']; typ=t.get('type'); event=(t.get('events') or {}).get('swap') or {}
@@ -229,12 +230,14 @@ def analyze_sample(addr,txs):
             if mint in quote or not delta: continue
             q=lots[mint]
             if delta>0:
-                if is_swap: buys+=1; bought_mints.add(mint)
+                if is_swap: buys+=1; bought_mints.add(mint); first_buy.setdefault(mint,ts)
                 else: receipt_legs+=1
                 origin='swap' if is_swap else ('mint_related' if typ in ('TOKEN_MINT','CREATE_TOKEN','CREATE_MINT','INITIALIZE_MINT','MINT_TO') else 'non_swap_receipt')
                 q.append([delta,ts,origin])
             else:
-                if is_swap: sells+=1
+                if is_swap:
+                    sells+=1
+                    if mint in first_buy: first_sell.setdefault(mint,ts-first_buy[mint])
                 else: outgoing_legs+=1
                 remaining=-delta; matched=[]; unknown=False; sale_origins=set(); bought_qty=Decimal(0); bought_age=Decimal(0); received_qty=Decimal(0); received_age=Decimal(0)
                 while remaining>0 and q:
@@ -251,14 +254,14 @@ def analyze_sample(addr,txs):
                     if bought_qty:
                         weighted_holds.append(float(bought_age/bought_qty))
                         min_lot_ages.extend(matched)
-                    if remaining==0 and matched and not unknown: holds.append(float(bought_age/bought_qty))
+                    if remaining==0 and matched and not unknown: holds.append(float(bought_age/bought_qty)); matched_mints.add(mint)
                     else:
                         unmatched+=1
                         if remaining>0: sale_origins.add('unobserved_inventory')
                         if matched:
                             partial+=1; partial_holds.append(float(bought_age/bought_qty))
                     for origin in sale_origins: origins[origin]+=1
-    return {'version':11,'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+    return {'version':16,'min_first_sell_seconds':min(first_sell.values(),default=None),'early_first_sell_pct':100*sum(v<60 for v in first_sell.values())/len(first_sell) if first_sell else None,'first_sell_tokens':len(first_sell),'matched_tokens':len(matched_mints),'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 def trace_receipts(addr, txs, key):
     # Bound additional requests to two token histories per analysis.
