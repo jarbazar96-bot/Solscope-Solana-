@@ -300,10 +300,14 @@ def helius_analyze():
                     sig=t.get('signature')
                     if sig and sig not in seen: seen.add(sig); txs.append(t)
                 if len(batch)<100: break
-                if page == 0 or (page+1) % 5 == 0:
+                if True:
                     probe=analyze_sample(addr,txs)
                     # Older history can resolve missing inventory, but not unsupported swap decoding.
                     if reject_fast(probe):
+                        break
+                    if request.args.get("strict60")=="1" and strict_stop39(probe):
+                        break
+                    if page >= 9 and probe['buy_legs']==0:
                         break
                     if page >= 4 and not probe['unmatched_sells'] and probe['profit_tokens'] >= 20:
                         break
@@ -316,6 +320,10 @@ def helius_analyze():
                 time.sleep(0.35)
             result=analyze_sample(addr,txs)
             result["history_pages"]=page+1
+            if request.args.get("strict60")=="1" and strict_stop39(result):
+                result["strict_stop39"]=True
+            if page>=9 and result["buy_legs"]==0:
+                result["sample_stop_reason"]="No detected buys after at least 1000 requested transactions"
             result["early_rejected"]=reject_fast(result)
             if result["early_rejected"]: result["analysis_status"]="early_rejected"
             # Creator tracing deferred while validating holding time.
@@ -332,6 +340,12 @@ def helius_analyze():
             db.execute('DELETE FROM raw_samples WHERE at<?',(time.time()-CACHE_TTL,))
             db.execute('DELETE FROM checkpoints WHERE addr=?',(addr,))
         return {**result,**dev}
+
+def strict_stop39(result):
+    age=result.get("min_full_match_hold_seconds")
+    return (age is not None and age<60 and result.get("matched_sells",0)>=1
+            and result.get("inferred_swaps")==0 and result.get("unmatched_sells")==0
+            and result.get("decoded_swaps")==result.get("swaps"))
 
 def reject_fast(result):
     # Provisional policy: reject only with sufficient matched sales.
