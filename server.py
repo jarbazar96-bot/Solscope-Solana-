@@ -19,7 +19,7 @@ HEADERS = {
 
 @app.route('/')
 def index():
-    return send_file('wallet-tracker.html')
+    return send_file(os.path.join(app.root_path, 'wallet-tracker.html'), max_age=0)
 
 def allowed_target(target):
     try:
@@ -152,8 +152,6 @@ def helius_analyze():
     if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}', addr):
         return {'error':'Invalid wallet'}, 400
     key = parse_qs(urlsplit(os.environ.get('HELIUS_RPC_URL','')).query).get('api-key',[''])[0]
-    if not key:
-        return {'error':'Helius API key not configured'}, 503
     with _analysis_lock:
         now = time.time()
         with analysis_db() as db:
@@ -175,6 +173,8 @@ def helius_analyze():
                 with analysis_db() as db:
                     db.execute('INSERT OR REPLACE INTO analyses VALUES (?,?,?)',(addr,raw[0],json.dumps(result)))
                 return result
+            if not key:
+                return {'error':'Helius API key not configured; no fresh cached sample'}, 503
             with analysis_db() as db:
                 checkpoint=db.execute('SELECT at,pages,cursor,txs FROM checkpoints WHERE addr=?',(addr,)).fetchone()
             if checkpoint and now-checkpoint[0]<86400:
