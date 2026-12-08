@@ -133,6 +133,7 @@ def analysis_db():
     db = sqlite3.connect(DB_PATH, timeout=10)
     db.execute('CREATE TABLE IF NOT EXISTS analyses (addr TEXT PRIMARY KEY, at REAL, result TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS usage (at REAL, endpoint TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS checkpoints (addr TEXT PRIMARY KEY, at REAL, pages INTEGER, cursor TEXT, txs TEXT)')
     return db
 
 
@@ -160,14 +161,22 @@ def helius_analyze():
             if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==21:
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
         try:
-            txs=[]; seen=set(); before=None
-            for page in range(50):
+            txs=[]; seen=set(); before=None; start=0
+            with analysis_db() as db:
+                checkpoint=db.execute('SELECT at,pages,cursor,txs FROM checkpoints WHERE addr=?',(addr,)).fetchone()
+            if checkpoint and now-checkpoint[0]<86400:
+                start=checkpoint[1]; before=checkpoint[2]; txs=json.loads(checkpoint[3]); seen={t.get('signature') for t in txs}
+            for page in range(start,50):
                 params={'api-key':key,'limit':100}
                 if before: params['before']=before
                 with analysis_db() as db:
                     db.execute('INSERT INTO usage VALUES (?,?)',(time.time(),'enhanced_transactions'))
                 r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=5,allow_redirects=False)
-                if r.status_code == 429: return {'error':'Helius rate limit','retry_after':60},429
+                if r.status_code == 429:
+                    retry=r.headers.get('Retry-After','60')
+                    try: retry=max(1,int(retry))
+                    except ValueError: retry=60
+                    return {'error':'Helius HTTP 429: rate limit','retry_after':retry,'saved_pages':page},429
                 if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}'},502
                 batch=r.json()
                 if not isinstance(batch,list): raise ValueError()
@@ -185,6 +194,10 @@ def helius_analyze():
                 cursor=batch[-1].get('signature')
                 if not cursor or cursor==before: break
                 before=cursor
+                if page<49:
+                    with analysis_db() as db:
+                        db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?,?)',(addr,time.time(),page+1,before,json.dumps(txs)))
+                time.sleep(0.35)
             result=analyze_sample(addr,txs)
             result["history_pages"]=page+1
             result["early_rejected"]=result["min_full_match_hold_seconds"] is not None and result["min_full_match_hold_seconds"] < 60
@@ -195,6 +208,7 @@ def helius_analyze():
         result['analyzed_at']=time.time()
         with analysis_db() as db:
             db.execute('INSERT OR REPLACE INTO analyses VALUES (?,?,?)',(addr,result['analyzed_at'],json.dumps(result)))
+            db.execute('DELETE FROM checkpoints WHERE addr=?',(addr,))
         return result
 
 def analyze_sample(addr,txs):
