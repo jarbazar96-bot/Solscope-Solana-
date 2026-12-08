@@ -82,7 +82,7 @@ def debug():
         headers={'Access-Control-Allow-Origin': '*'}
     )
 
-# V33 creator gate. Positive and zero responses are validated separately.
+# V34 creator gate. Positive and zero responses are validated separately.
 def parse_creator(addr, payload):
     if not isinstance(payload,dict) or payload.get('code') != 0:
         return {'dev_status':'unknown','dev_reason':'GMGN unsuccessful response'}
@@ -119,7 +119,7 @@ def check_creator(addr):
 def debug_dev():
     addr=request.args.get('addr','')
     if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',addr): return {'error':'Invalid wallet'},400
-    return {'version':'V33','wallet':addr,'helius_requests':0,**check_creator(addr)}
+    return {'version':'V34','wallet':addr,'helius_requests':0,**check_creator(addr)}
 
 @app.route('/proxy', methods=['OPTIONS'])
 def proxy_options():
@@ -177,6 +177,12 @@ def analysis_db():
     db.execute('CREATE TABLE IF NOT EXISTS creator_checks (addr TEXT PRIMARY KEY, at REAL, result TEXT)')
     return db
 
+
+@app.route('/api/helius/stored-addresses')
+def stored_addresses():
+    with analysis_db() as db:
+        rows=db.execute('SELECT addr FROM raw_samples').fetchall()
+    return {'addresses':[r[0] for r in rows], 'helius_requests':0}
 
 @app.route('/api/helius/usage')
 def helius_usage():
