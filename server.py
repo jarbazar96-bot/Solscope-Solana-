@@ -157,15 +157,15 @@ def helius_analyze():
         with analysis_db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
-            if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==23:
+            if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==24:
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
         try:
             txs=[]; seen=set(); before=None; start=0
             with analysis_db() as db:
                 raw=db.execute('SELECT at,txs FROM raw_samples WHERE addr=?',(addr,)).fetchone()
-            if raw and now-raw[0]<CACHE_TTL:
+            if raw and (now-raw[0]<CACHE_TTL or request.args.get('offline')=='1'):
                 txs=json.loads(raw[1]); result=analyze_sample(addr,txs)
-                result['early_rejected']=result['min_full_match_hold_seconds'] is not None and result['min_full_match_hold_seconds']<60
+                result['early_rejected']=reject_fast(result)
                 if result['early_rejected']: result['analysis_status']='early_rejected'
                 result['analyzed_at']=raw[0]
                 result['history_pages']=(len(txs)+99)//100
@@ -173,6 +173,8 @@ def helius_analyze():
                 with analysis_db() as db:
                     db.execute('INSERT OR REPLACE INTO analyses VALUES (?,?,?)',(addr,raw[0],json.dumps(result)))
                 return result
+            if request.args.get('offline')=='1':
+                return {'error':'No stored raw sample; offline mode'}, 404
             if not key:
                 return {'error':'Helius API key not configured; no fresh cached sample'}, 503
             with analysis_db() as db:
@@ -200,7 +202,7 @@ def helius_analyze():
                 if page == 0 or (page+1) % 5 == 0:
                     probe=analyze_sample(addr,txs)
                     # Older history can resolve missing inventory, but not unsupported swap decoding.
-                    if probe['min_full_match_hold_seconds'] is not None and probe['min_full_match_hold_seconds'] < 60:
+                    if reject_fast(probe):
                         break
                     if page >= 4 and not probe['unmatched_sells'] and probe['profit_tokens'] >= 20:
                         break
@@ -213,7 +215,7 @@ def helius_analyze():
                 time.sleep(0.35)
             result=analyze_sample(addr,txs)
             result["history_pages"]=page+1
-            result["early_rejected"]=result["min_full_match_hold_seconds"] is not None and result["min_full_match_hold_seconds"] < 60
+            result["early_rejected"]=reject_fast(result)
             if result["early_rejected"]: result["analysis_status"]="early_rejected"
             # Creator tracing deferred while validating holding time.
         except requests.Timeout:
@@ -229,6 +231,10 @@ def helius_analyze():
             db.execute('DELETE FROM raw_samples WHERE at<?',(time.time()-CACHE_TTL,))
             db.execute('DELETE FROM checkpoints WHERE addr=?',(addr,))
         return result
+
+def reject_fast(result):
+    # Provisional policy: reject only with sufficient matched sales.
+    return result.get("matched_sells",0)>=10 and (result.get("fast_sell_pct_60s") or 0)>=50
 
 def analyze_sample(addr,txs):
     quote={'So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
@@ -308,7 +314,7 @@ def analyze_sample(addr,txs):
                         if matched:
                             partial+=1; partial_holds.append(float(bought_age/bought_qty))
                     for origin in sale_origins: origins[origin]+=1
-    return {'version':23,'min_full_match_hold_seconds':min(full_match_ages,default=None),**profit_sample(addr,txs),'min_first_sell_seconds':min(first_sell.values(),default=None),'early_first_sell_pct':100*sum(v<60 for v in first_sell.values())/len(first_sell) if first_sell else None,'first_sell_tokens':len(first_sell),'matched_tokens':len(matched_mints),'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+    return {'version':24,'min_full_match_hold_seconds':min(full_match_ages,default=None),**profit_sample(addr,txs),'min_first_sell_seconds':min(first_sell.values(),default=None),'early_first_sell_pct':100*sum(v<60 for v in first_sell.values())/len(first_sell) if first_sell else None,'first_sell_tokens':len(first_sell),'matched_tokens':len(matched_mints),'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 def profit_sample(addr, txs):
     # Conservative SOL-only FIFO accounting; exclude ambiguous mints entirely.
@@ -357,6 +363,17 @@ def profit_sample(addr, txs):
             q0=d.get(sol,Decimal(0))
             if balance_qty==n0==tr.get(m0) and q0 and q0==tr.get(sol) and q0*n0<0 and not any(addr in (v.get('fromUserAccount'),v.get('toUserAccount')) for v in t.get('nativeTransfers') or []):
                 q=q0; fallback=True; fallback_swaps+=1
+        if not event and not fallback and t.get('type')=='SWAP' and len(assets)==1 and not d.get(sol) and not any(d.get(x) for x in stable):
+            m0,n0=next(iter(assets.items()))
+            balance_qty=sum((Decimal(v['rawTokenAmount']['tokenAmount']).scaleb(-int(v['rawTokenAmount']['decimals'])) for a in t.get('accountData') or [] for v in a.get('tokenBalanceChanges') or [] if v.get('userAccount')==addr and v.get('mint')==m0),Decimal(0))
+            native_legs=[]
+            for v in t.get('nativeTransfers') or []:
+                if v.get('fromUserAccount')==addr and v.get('toUserAccount')!=addr: native_legs.append(-Decimal(str(v.get('amount') or 0)))
+                elif v.get('toUserAccount')==addr and v.get('fromUserAccount')!=addr: native_legs.append(Decimal(str(v.get('amount') or 0)))
+            native_changes=[Decimal(str(a['nativeBalanceChange'])) for a in t.get('accountData') or [] if a.get('account')==addr and a.get('nativeBalanceChange') is not None]
+            fee0=Decimal(str(t.get('fee') or 0)) if t.get('feePayer')==addr else Decimal(0)
+            if balance_qty==n0==tr.get(m0) and len(native_legs)==1 and len(native_changes)==1 and native_changes[0]==native_legs[0]-fee0 and native_legs[0]*n0<0:
+                q=native_legs[0]/Decimal(10**9); fallback=True; fallback_swaps+=1
         if (not event and not fallback) or len(assets)!=1 or not q or any(d.get(m) for m in stable):
             bad.update(assets)
             reason = ('missing_swap_event' if t.get('type')=='SWAP' else 'non_swap_inventory_change') if not event else 'multiple_assets' if len(assets)!=1 else 'missing_or_multiple_sol_legs' if not q else 'stablecoin_leg'
@@ -380,7 +397,7 @@ def profit_sample(addr, txs):
         totals[m][0]+=cost; totals[m][1]+=q-fee; sale_count[m]+=1
     rows=[(c,r) for m,(c,r) in totals.items() if m not in bad and c>0]
     count=len(rows); cost=sum((c for c,r in rows),Decimal(0)); pnl=sum((r-c for c,r in rows),Decimal(0)); wins=sum(r>c for c,r in rows); losses=sum(r<c for c,r in rows)
-    return {'profit_fallback_swaps':fallback_swaps,'profit_scope':'explicit SOL swaps or corroborated wrapped SOL swaps; FIFO realized portions; network fee only; sample not lifetime', 'profit_status':'partial' if bad or ambiguous_swaps or fallback_swaps or len(sold)!=count else ('sample_only' if count else 'insufficient'), 'profit_tokens':count,'profit_exclusion_reasons':{k:len(v) for k,v in reasons.items()},'profit_excluded_sold_tokens':len(bad & sold),'profit_excluded_tokens':len(bad),'profit_ambiguous_swaps':ambiguous_swaps,'profit_coverage_pct':100*count/len(sold) if sold else None,'profit_win_rate':100*wins/count if count else None,'profit_pnl_sol':float(pnl) if count else None,'profit_roi_pct':float(100*pnl/cost) if cost else None,'profit_winning_tokens':wins if count else None,'profit_loss_pct':100*losses/count if count else None,'profit_deep_loss_pct':100*sum(r<c/2 for c,r in rows)/count if count else None}
+    return {'profit_fallback_swaps':fallback_swaps,'profit_scope':'explicit SOL swaps or corroborated native/wrapped SOL swaps (estimated fallback); FIFO realized portions; network fee only; sample not lifetime', 'profit_status':'partial' if bad or ambiguous_swaps or fallback_swaps or len(sold)!=count else ('sample_only' if count else 'insufficient'), 'profit_tokens':count,'profit_exclusion_reasons':{k:len(v) for k,v in reasons.items()},'profit_excluded_sold_tokens':len(bad & sold),'profit_excluded_tokens':len(bad),'profit_ambiguous_swaps':ambiguous_swaps,'profit_coverage_pct':100*count/len(sold) if sold else None,'profit_win_rate':100*wins/count if count else None,'profit_pnl_sol':float(pnl) if count else None,'profit_roi_pct':float(100*pnl/cost) if cost else None,'profit_winning_tokens':wins if count else None,'profit_loss_pct':100*losses/count if count else None,'profit_deep_loss_pct':100*sum(r<c/2 for c,r in rows)/count if count else None}
 
 def trace_receipts(addr, txs, key):
     # Bound additional requests to two token histories per analysis.
