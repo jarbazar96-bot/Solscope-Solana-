@@ -171,13 +171,13 @@ def helius_analyze():
                 if before: params['before']=before
                 with analysis_db() as db:
                     db.execute('INSERT INTO usage VALUES (?,?)',(time.time(),'enhanced_transactions'))
-                r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=5,allow_redirects=False)
+                r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=(5,20),allow_redirects=False)
                 if r.status_code == 429:
                     retry=r.headers.get('Retry-After','60')
                     try: retry=max(1,int(retry))
                     except ValueError: retry=60
                     return {'error':'Helius HTTP 429: rate limit','retry_after':retry,'saved_pages':page},429
-                if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}'},502
+                if r.status_code != 200: return {'error':f'Helius HTTP {r.status_code}', 'saved_pages':page},502
                 batch=r.json()
                 if not isinstance(batch,list): raise ValueError()
                 for t in batch:
@@ -203,8 +203,12 @@ def helius_analyze():
             result["early_rejected"]=result["min_full_match_hold_seconds"] is not None and result["min_full_match_hold_seconds"] < 60
             if result["early_rejected"]: result["analysis_status"]="early_rejected"
             # Creator tracing deferred while validating holding time.
-        except (requests.RequestException, ValueError, TypeError, KeyError, ArithmeticError):
-            return {'error':'Helius analysis unavailable'},502
+        except requests.Timeout:
+            return {'error':'Helius request timeout', 'saved_pages':locals().get('page',0)},502
+        except requests.RequestException:
+            return {'error':'Helius connection failure', 'saved_pages':locals().get('page',0)},502
+        except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError) as exc:
+            return {'error':'Helius data processing: '+type(exc).__name__, 'saved_pages':locals().get('page',0)},502
         result['analyzed_at']=time.time()
         with analysis_db() as db:
             db.execute('INSERT OR REPLACE INTO analyses VALUES (?,?,?)',(addr,result['analyzed_at'],json.dumps(result)))
