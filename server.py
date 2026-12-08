@@ -82,7 +82,7 @@ def debug():
         headers={'Access-Control-Allow-Origin': '*'}
     )
 
-# V34 creator gate. Positive and zero responses are validated separately.
+# V35 creator gate. Positive and zero responses are validated separately.
 def parse_creator(addr, payload):
     if not isinstance(payload,dict) or payload.get('code') != 0:
         return {'dev_status':'unknown','dev_reason':'GMGN unsuccessful response'}
@@ -103,23 +103,41 @@ def parse_creator(addr, payload):
         return {'dev_status':'unknown','dev_reason':'Unverified or inconsistent creator response'}
 
 def check_creator(addr):
-    with analysis_db() as db:
-        row=db.execute('SELECT at,result FROM creator_checks WHERE addr=?',(addr,)).fetchone()
-    if row and time.time()-row[0]<86400: return json.loads(row[1])
-    try:
-        r=scraper.get(f'https://gmgn.ai/api/v1/dev_created_tokens/sol/{addr}',timeout=15,headers=HEADERS,allow_redirects=False)
-        result=parse_creator(addr,r.json()) if r.status_code==200 else {'dev_status':'unknown','dev_reason':f'GMGN HTTP {r.status_code}'}
-    except Exception as exc:
-        result={'dev_status':'unknown','dev_reason':type(exc).__name__}
-    if result['dev_status']!='unknown':
-        with analysis_db() as db: db.execute('INSERT OR REPLACE INTO creator_checks VALUES (?,?,?)',(addr,time.time(),json.dumps(result)))
-    return result
+    from email.utils import parsedate_to_datetime
+    with _creator_lock:
+        with analysis_db() as db:
+            row=db.execute('SELECT at,result FROM creator_checks WHERE addr=?',(addr,)).fetchone()
+            gate=db.execute('SELECT until FROM creator_gate WHERE id=1').fetchone()
+        now=time.time()
+        if row and now-row[0]<86400:
+            cached=json.loads(row[1])
+            if cached.get('dev_status') in ('clear','rejected'): return cached
+        if gate and gate[0]>now:
+            return {'dev_status':'unknown','dev_reason':'GMGN cooldown','retry_after':math.ceil(gate[0]-now),'dev_paused':True}
+        try:
+            r=scraper.get(f'https://gmgn.ai/api/v1/dev_created_tokens/sol/{addr}',timeout=15,headers=HEADERS,allow_redirects=False)
+            if r.status_code==429:
+                raw=r.headers.get('Retry-After','')
+                try: delay=float(raw)
+                except ValueError:
+                    try: delay=parsedate_to_datetime(raw).timestamp()-time.time()
+                    except Exception: delay=300
+                delay=max(10,math.ceil(delay)) if math.isfinite(delay) else 300
+                with analysis_db() as db: db.execute('INSERT OR REPLACE INTO creator_gate VALUES (1,?)',(time.time()+delay,))
+                return {'dev_status':'unknown','dev_reason':'GMGN HTTP 429','retry_after':delay,'dev_paused':True}
+            result=parse_creator(addr,r.json()) if r.status_code==200 else {'dev_status':'unknown','dev_reason':f'GMGN HTTP {r.status_code}'}
+        except Exception as exc:
+            result={'dev_status':'unknown','dev_reason':type(exc).__name__}
+        with analysis_db() as db:
+            db.execute('INSERT OR REPLACE INTO creator_gate VALUES (1,?)',(time.time()+10,))
+            if result['dev_status']!='unknown': db.execute('INSERT OR REPLACE INTO creator_checks VALUES (?,?,?)',(addr,time.time(),json.dumps(result)))
+        return result
 
 @app.route('/debug/dev')
 def debug_dev():
     addr=request.args.get('addr','')
     if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',addr): return {'error':'Invalid wallet'},400
-    return {'version':'V34','wallet':addr,'helius_requests':0,**check_creator(addr)}
+    return {'version':'V35','wallet':addr,'helius_requests':0,**check_creator(addr)}
 
 @app.route('/proxy', methods=['OPTIONS'])
 def proxy_options():
@@ -164,6 +182,7 @@ from decimal import Decimal
 from statistics import median
 
 _analysis_lock = Lock()
+_creator_lock = Lock()
 _analysis_cache = {}
 _analysis_calls = deque()
 CACHE_TTL = 7 * 86400
@@ -175,6 +194,7 @@ def analysis_db():
     db.execute('CREATE TABLE IF NOT EXISTS usage (at REAL, endpoint TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS checkpoints (addr TEXT PRIMARY KEY, at REAL, pages INTEGER, cursor TEXT, txs TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS creator_checks (addr TEXT PRIMARY KEY, at REAL, result TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS creator_gate (id INTEGER PRIMARY KEY, until REAL)')
     return db
 
 
