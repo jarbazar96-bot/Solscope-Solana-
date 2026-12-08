@@ -196,13 +196,13 @@
       </a>
       <div class="header-right">
         <span class="status-pill" id="statusPill">◎ Idle</span>
-        <button class="btn btn-primary" id="scrapeBtn" onclick="startScrape()">▶ Auto-Discover</button><button class="btn" id="dedgeImport36" onclick="importDedge36()">Import dEdge Wallets</button>
+        <button class="btn btn-primary" id="scrapeBtn" onclick="startScrape()">▶ Auto-Discover</button>
       </div>
     </div>
   </div>
 </header>
 
-<main><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>V36 — dEdge discovery (0 Helius requests)</strong><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue</label><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
+<main><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>V36.1 — dEdge discovery (0 Helius requests)</strong><div style="margin:10px 0"><button type="button" class="btn btn-teal" id="dedgeImport36" onclick="importDedge36()" style="width:100%;justify-content:center;white-space:normal">Import dEdge Wallets</button></div><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue</label><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
 <div class="wrap">
 
   <!-- Stats (smart money only — trending & CA never affect this) -->
