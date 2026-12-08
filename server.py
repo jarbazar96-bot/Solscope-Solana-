@@ -82,36 +82,44 @@ def debug():
         headers={'Access-Control-Allow-Origin': '*'}
     )
 
-# Experimental GMGN developer endpoint discovery. No Helius calls.
+# V33 creator gate. Positive and zero responses are validated separately.
+def parse_creator(addr, payload):
+    if not isinstance(payload,dict) or payload.get('code') != 0:
+        return {'dev_status':'unknown','dev_reason':'GMGN unsuccessful response'}
+    d=payload.get('data')
+    if not isinstance(d,dict): return {'dev_status':'unknown','dev_reason':'Missing data'}
+    try:
+        counts=[d[k] for k in ('inner_count','open_count')]
+        if any(type(x) is not int or x<0 for x in counts): raise ValueError()
+        total=sum(counts)
+        info=d.get('creator_ath_info') or {}
+        creator=info.get('creator')
+        tokens=d.get('tokens')
+        if creator and creator!=addr: raise ValueError()
+        if total>0 and creator!=addr: raise ValueError()
+        if total==0 and (tokens!=[] or d.get('last_create_timestamp') not in (0,None) or creator): raise ValueError()
+        return {'dev_status':'rejected' if total else 'clear','dev_count':total,'dev_checked_at':time.time()}
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return {'dev_status':'unknown','dev_reason':'Unverified or inconsistent creator response'}
+
+def check_creator(addr):
+    with analysis_db() as db:
+        row=db.execute('SELECT at,result FROM creator_checks WHERE addr=?',(addr,)).fetchone()
+    if row and time.time()-row[0]<86400: return json.loads(row[1])
+    try:
+        r=scraper.get(f'https://gmgn.ai/api/v1/dev_created_tokens/sol/{addr}',timeout=15,headers=HEADERS,allow_redirects=False)
+        result=parse_creator(addr,r.json()) if r.status_code==200 else {'dev_status':'unknown','dev_reason':f'GMGN HTTP {r.status_code}'}
+    except Exception as exc:
+        result={'dev_status':'unknown','dev_reason':type(exc).__name__}
+    if result['dev_status']!='unknown':
+        with analysis_db() as db: db.execute('INSERT OR REPLACE INTO creator_checks VALUES (?,?,?)',(addr,time.time(),json.dumps(result)))
+    return result
+
 @app.route('/debug/dev')
 def debug_dev():
-    addr = request.args.get('addr', '')
-    if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}', addr):
-        return {'error': 'Invalid wallet'}, 400
-    # Candidate routes are hypotheses, not verified API contracts.
-    paths = [
-        f'/defi/quotation/v1/creator/sol/{addr}',
-        f'/defi/quotation/v1/creator_tokens/sol/{addr}',
-        f'/defi/quotation/v1/wallet/sol/{addr}/created_tokens',
-        f'/defi/quotation/v1/tokens/sol/creator/{addr}',
-        f'/defi/quotation/v1/smartmoney/sol/walletNew/{addr}?period=7d',
-    ]
-    def probe(path):
-        out = {'path': path}
-        try:
-            r = scraper.get('https://gmgn.ai'+path, timeout=5, headers=HEADERS, allow_redirects=False)
-            out['status'] = r.status_code
-            try:
-                data = r.json()
-                out['data'] = data if len(json.dumps(data)) <= 40000 else {'truncated': True, 'preview': json.dumps(data)[:40000]}
-            except ValueError:
-                out['raw'] = r.text[:300]
-        except Exception as exc:
-            out['error'] = type(exc).__name__
-        return out
-    results = [probe(path) for path in paths]
-    return Response(json.dumps({'version':'V32-dev-probe','wallet':addr,'creator_status':'unknown','expected_reference_count':555 if addr=='4fZFcK8ms3bFMpo1ACzEUz8bH741fQW4zhAMGd5yZMHu' else None,'helius_requests':0,'note':'Candidate routes unverified; HTTP 200 alone does not establish creator status.','results':results},indent=2),content_type='application/json')
-
+    addr=request.args.get('addr','')
+    if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',addr): return {'error':'Invalid wallet'},400
+    return {'version':'V33','wallet':addr,'helius_requests':0,**check_creator(addr)}
 
 @app.route('/proxy', methods=['OPTIONS'])
 def proxy_options():
@@ -166,6 +174,7 @@ def analysis_db():
     db.execute('CREATE TABLE IF NOT EXISTS raw_samples (addr TEXT PRIMARY KEY, at REAL, txs TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS usage (at REAL, endpoint TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS checkpoints (addr TEXT PRIMARY KEY, at REAL, pages INTEGER, cursor TEXT, txs TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS creator_checks (addr TEXT PRIMARY KEY, at REAL, result TEXT)')
     return db
 
 
@@ -185,11 +194,20 @@ def helius_analyze():
     key = parse_qs(urlsplit(os.environ.get('HELIUS_RPC_URL','')).query).get('api-key',[''])[0]
     with _analysis_lock:
         now = time.time()
+        offline=request.args.get('offline')=='1'
+        if offline:
+            with analysis_db() as db:
+                row=db.execute('SELECT at,result FROM creator_checks WHERE addr=?',(addr,)).fetchone()
+            dev=json.loads(row[1]) if row and now-row[0]<86400 else {'dev_status':'unknown','dev_reason':'Offline: no fresh creator check'}
+        else:
+            dev=check_creator(addr)
+            if dev['dev_status']!='clear':
+                return {'version':24,'analyzed_at':now,'early_rejected':False,**dev}
         with analysis_db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
             if row and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==24:
-                cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return cached
+                cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return {**cached,**dev}
         try:
             txs=[]; seen=set(); before=None; start=0
             with analysis_db() as db:
@@ -203,7 +221,7 @@ def helius_analyze():
                 result['reused_raw_sample']=True
                 with analysis_db() as db:
                     db.execute('INSERT OR REPLACE INTO analyses VALUES (?,?,?)',(addr,raw[0],json.dumps(result)))
-                return result
+                return {**result,**dev}
             if request.args.get('offline')=='1':
                 return {'error':'No stored raw sample; offline mode'}, 404
             if not key:
@@ -261,7 +279,7 @@ def helius_analyze():
             db.execute('INSERT OR REPLACE INTO raw_samples VALUES (?,?,?)',(addr,result['analyzed_at'],json.dumps(txs)))
             db.execute('DELETE FROM raw_samples WHERE at<?',(time.time()-CACHE_TTL,))
             db.execute('DELETE FROM checkpoints WHERE addr=?',(addr,))
-        return result
+        return {**result,**dev}
 
 def reject_fast(result):
     # Provisional policy: reject only with sufficient matched sales.
