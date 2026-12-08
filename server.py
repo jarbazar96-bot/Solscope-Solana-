@@ -82,7 +82,7 @@ def debug():
         headers={'Access-Control-Allow-Origin': '*'}
     )
 
-# V35 creator gate. Positive and zero responses are validated separately.
+# V36 creator gate. Positive and zero responses are validated separately.
 def parse_creator(addr, payload):
     if not isinstance(payload,dict) or payload.get('code') != 0:
         return {'dev_status':'unknown','dev_reason':'GMGN unsuccessful response'}
@@ -133,11 +133,37 @@ def check_creator(addr):
             if result['dev_status']!='unknown': db.execute('INSERT OR REPLACE INTO creator_checks VALUES (?,?,?)',(addr,time.time(),json.dumps(result)))
         return result
 
+
+@app.route('/api/dedge/top-wallets')
+def dedge_top_wallets():
+    import requests
+    try:
+        r=requests.get('https://api.dedge.pro/public/top-wallets',headers={'Accept':'application/json'},timeout=25,allow_redirects=False)
+        if r.status_code!=200:
+            return {'error':f'dEdge HTTP {r.status_code}'},502
+        payload=r.json()
+        def locate(obj,depth=0):
+            if depth>5:return None
+            if isinstance(obj,list):
+                return obj if obj and all(isinstance(x,dict) and 'wallet_address' in x for x in obj) else None
+            if isinstance(obj,dict):
+                for key in ('wallets','data','results','items','top_wallets'):
+                    if key in obj:
+                        found=locate(obj[key],depth+1)
+                        if found is not None:return found
+            return None
+        rows=locate(payload)
+        if rows is None:return {'error':'Unrecognized or empty dEdge response'},502
+        keys=('wallet_address','win_rate_percent','realized_sol_7d','hold_p50_s','hold_p75_s','trades_closed','tokens_traded','last_trade_age_hours','followable','verdict')
+        return {'wallets':[{k:w.get(k) for k in keys} for w in rows if isinstance(w.get('wallet_address'),str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',w['wallet_address'])],'helius_requests':0}
+    except Exception as exc:
+        return {'error':f'dEdge request failed: {type(exc).__name__}'},502
+
 @app.route('/debug/dev')
 def debug_dev():
     addr=request.args.get('addr','')
     if not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',addr): return {'error':'Invalid wallet'},400
-    return {'version':'V35','wallet':addr,'helius_requests':0,**check_creator(addr)}
+    return {'version':'V36','wallet':addr,'helius_requests':0,**check_creator(addr)}
 
 @app.route('/proxy', methods=['OPTIONS'])
 def proxy_options():
