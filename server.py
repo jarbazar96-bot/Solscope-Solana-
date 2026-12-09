@@ -645,6 +645,83 @@ def snapshot64():
         db.execute('INSERT OR REPLACE INTO browser_snapshot VALUES (1,?,?)',(at,blob))
         return {'at':at,'compressed_bytes':len(blob),'wallets':len(obj['wallets']),'trending':len(obj['trending'])}
 
+# V64C: bounded discovery queue, separate from the existing snapshot.
+import threading
+import contextlib
+import fcntl
+
+def auto_db64():
+    db=sqlite3.connect(DB_PATH,timeout=10)
+    db.execute('CREATE TABLE IF NOT EXISTS auto64_state (id INTEGER PRIMARY KEY, enabled INTEGER, last REAL, report TEXT)')
+    db.execute("INSERT OR IGNORE INTO auto64_state VALUES (1,0,0,'Not started')")
+    db.execute('CREATE TABLE IF NOT EXISTS auto64_queue (address TEXT PRIMARY KEY, source TEXT, seen REAL, payload TEXT)')
+    db.commit()
+    return db
+
+def auto_state64():
+    with contextlib.closing(auto_db64()) as db:
+        return db.execute('SELECT enabled,last,report FROM auto64_state WHERE id=1').fetchone()
+
+def auto_cycle64():
+    if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1048576:
+        return 'Paused: less than 64 MiB free'
+    rows=[]; reports=[]
+    try:
+        d=dedge_top_wallets()
+        if not isinstance(d,dict): raise ValueError('dEdge unavailable')
+        for w in d['wallets']:
+            try:
+                if 70<=float(w['win_rate_percent'])<=100 and float(w['hold_p50_s'])>=60 and float(w['realized_sol_7d'])>0: rows.append((w['wallet_address'],'dedge',w))
+            except (ValueError,TypeError,KeyError): pass
+        reports.append('dEdge screened')
+    except Exception: reports.append('dEdge failed')
+    if auto_state64()[0]:
+        try:
+            r=scraper.get('https://gmgn.ai/defi/quotation/v1/rank/sol/wallets/7d?orderby=winrate&direction=desc&limit=200',timeout=15,headers=HEADERS,allow_redirects=False)
+            r.raise_for_status(); d=r.json(); rank=(d.get('data') or {}).get('rank',d.get('rank'))
+            if not isinstance(rank,list): raise ValueError('rank missing')
+            for w in rank:
+                a=w.get('wallet_address') or w.get('address')
+                if isinstance(a,str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): rows.append((a,'gmgn',{}))
+            reports.append('GMGN rank collected (unfiltered)')
+        except Exception: reports.append('GMGN failed')
+    with contextlib.closing(auto_db64()) as db, db:
+        if not db.execute('SELECT enabled FROM auto64_state WHERE id=1').fetchone()[0]: return 'Stopped'
+        count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
+        for a,s,w in rows:
+            if count>=10000: break
+            cur=db.execute('INSERT OR IGNORE INTO auto64_queue VALUES (?,?,?,?)',(a,s,time.time(),json.dumps(w)))
+            count+=cur.rowcount
+    return '; '.join(reports)+'; queue '+str(count)
+
+def auto_loop64():
+    while True:
+        try:
+            with open(DB_PATH+'.auto64.lock','a') as lock:
+                try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError: time.sleep(10); continue
+                enabled,last,_=auto_state64()
+                if enabled and time.time()-last>=900:
+                    report=auto_cycle64()
+                    with contextlib.closing(auto_db64()) as db, db: db.execute('UPDATE auto64_state SET last=?,report=? WHERE id=1',(time.time(),report))
+        except Exception: app.logger.exception('V64C discovery failed')
+        time.sleep(10)
+
+@app.route('/api/v64/auto',methods=['GET','POST'])
+def auto_api64():
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.headers.get('X-Storage-Token',''),secret): return {'error':'Storage token required'},403
+    with contextlib.closing(auto_db64()) as db, db:
+        if request.method=='POST':
+            action=(request.get_json(silent=True) or {}).get('action')
+            if action not in ('start','stop'): return {'error':'Invalid action'},400
+            db.execute('UPDATE auto64_state SET enabled=?,last=CASE WHEN ? THEN 0 ELSE last END WHERE id=1',(int(action=='start'),int(action=='start')))
+        enabled,last,report=db.execute('SELECT enabled,last,report FROM auto64_state WHERE id=1').fetchone()
+        count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
+    return {'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+
+threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
+
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
     app.run(host='0.0.0.0', port=port)
