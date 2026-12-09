@@ -177,6 +177,8 @@ def proxy_options():
 import requests
 import time
 import sqlite3
+import shutil
+from datetime import datetime, timezone
 import math
 from threading import Lock
 
@@ -286,6 +288,14 @@ def helius_analyze():
                 params={'api-key':key,'limit':100}
                 if before: params['before']=before
                 with analysis_db() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    try: cap=int(os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'))
+                    except ValueError: cap=0
+                    used=db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]
+                    if cap<=0 or used>=cap:
+                        return {'error':'V64: daily enhanced request budget reached or not configured','saved_pages':page},429
+                    if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1024*1024:
+                        return {'error':'V64: storage safety threshold (64 MiB free)','saved_pages':page},507
                     db.execute('INSERT INTO usage VALUES (?,?)',(time.time(),'enhanced_transactions'))
                 r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions', params=params,timeout=(5,20),allow_redirects=False)
                 if r.status_code == 429:
@@ -594,6 +604,15 @@ def trace_receipts(addr, txs, key):
                     evidence.append({'mint':mint,'fee_payer':payer,'signature':t.get('signature'),'type':t.get('type'),'relationship':'wallet' if payer==addr else 'receipt_sender','reason':'mint_related_fee_payer_not_verified_creator'})
         except (requests.RequestException, ValueError, TypeError, AttributeError): errors += 1
     return {'version':6,'receipt_sender_candidates':dict(list(candidates.items())[:20]),'receipt_candidate_mints':len(candidates),'mint_histories_checked':checked,'mint_history_errors':errors,'mint_history_evidence':evidence[:20],'mint_history_scope':'latest_100_per_mint_max_2_mints','creator_verified':False,'receipt_origin_status':'mint_related_link_suspected' if evidence else 'unknown'}
+
+
+@app.route('/api/v64/storage')
+def storage64():
+    root=os.path.dirname(os.path.abspath(DB_PATH))
+    disk=shutil.disk_usage(root)
+    with analysis_db() as db:
+        counts={t:db.execute('SELECT COUNT(*) FROM '+t).fetchone()[0] for t in ('analyses','raw_samples','checkpoints','creator_checks')}
+    return {'persistent_mount':os.path.ismount('/data'),'free_bytes':disk.free,'total_bytes':disk.total,'database_bytes':sum(os.path.getsize(DB_PATH+x) for x in ('','-wal','-shm','-journal') if os.path.isfile(DB_PATH+x)),'counts':counts,'enhanced_daily_limit':os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'),'credits_verified':False}
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
