@@ -202,7 +202,7 @@
   </div>
 </header>
 
-<main><div id="discoverTimer43" role="status" style="margin:12px;padding:10px 12px;border:1px solid #53606a;border-radius:8px;font-variant-numeric:tabular-nums">Auto-Discover timer: 00:00:00 — Idle</div><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>V42.1 — dEdge diagnostics (0 Helius requests)</strong><div style="margin:10px 0"><button type="button" class="btn btn-teal" id="dedgeImport36" onclick="importDedge36()" style="width:100%;justify-content:center;white-space:normal">Import dEdge Wallets</button></div><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><label>Min WR % <input class="fi fi-sm" type="number" id="deWr38" min="70" max="100" value="70" onchange="applyFilters()"></label><label>Min hold (s) <input class="fi fi-sm" type="number" id="deHold38" min="60" value="60" onchange="applyFilters()"></label></div><p style="font-size:12px">These settings can tighten, but not lower, the agreed minimums. Import again to refresh the report.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue</label><details id="dedgeDetails37"><summary>Rejection details</summary><pre id="dedgeReport37" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px"></pre></details><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
+<main><div id="discoverTimer43" role="status" style="margin:12px;padding:10px 12px;border:1px solid #53606a;border-radius:8px;font-variant-numeric:tabular-nums">Auto-Discover timer: 00:00:00 — Idle</div><section style="margin:12px;padding:12px;border:1px solid #53606a;border-radius:8px"><strong>Closest Wallets — manual review</strong><p style="font-size:12px">Non-Dev candidates only. Score = weighted fit to active Helius limits; missing values earn zero. Not a probability of profit. Early-stopped samples are incomplete.</p><div id="closest43" style="overflow-wrap:anywhere"></div></section><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>V43 — dEdge diagnostics (0 Helius requests)</strong><div style="margin:10px 0"><button type="button" class="btn btn-teal" id="dedgeImport36" onclick="importDedge36()" style="width:100%;justify-content:center;white-space:normal">Import dEdge Wallets</button></div><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><label>Min WR % <input class="fi fi-sm" type="number" id="deWr38" min="70" max="100" value="70" onchange="applyFilters()"></label><label>Min hold (s) <input class="fi fi-sm" type="number" id="deHold38" min="60" value="60" onchange="applyFilters()"></label></div><p style="font-size:12px">These settings can tighten, but not lower, the agreed minimums. Import again to refresh the report.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue</label><details id="dedgeDetails37"><summary>Rejection details</summary><pre id="dedgeReport37" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px"></pre></details><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
 <div class="wrap">
 
   <!-- Stats (smart money only — trending & CA never affect this) -->
@@ -772,7 +772,7 @@ function qualityReason(w){
 function diagnosticsText27(mode='all') {
  const rows=hDiagnostics.filter(d=>{if(mode==='all')return true;if(mode==='errors')return d.status==='ERROR';const h=freshHelius(d.w);return !!h&&!h.early_rejected&&(h.analysis_status!=='sample_only'||h.profit_status==='partial'||h.profit_status==='insufficient_data'||d.status==='INSUFFICIENT'||d.status==='PARTIAL');});
  const counts={};for(const d of rows)counts[d.status]=(counts[d.status]||0)+1;
- return `SolScope V42 diagnostics — ${mode} — ${new Date().toISOString()}\nWallets: ${rows.length}\n${Object.entries(counts).map(([k,v])=>`${k}: ${v}`).join(' | ')}\n\n`+rows.map(d=>`${d.w.address} — ${d.status}\n${d.reasons.concat(Object.entries(freshHelius(d.w)?.profit_quote_samples||{}).map(([k,v])=>`${k} diagnostic: ${JSON.stringify(v)}`)).join('\n')}`).join('\n\n');
+ return `SolScope V43 diagnostics — ${mode} — ${new Date().toISOString()}\nWallets: ${rows.length}\n${Object.entries(counts).map(([k,v])=>`${k}: ${v}`).join(' | ')}\n\n`+rows.map(d=>`${d.w.address} — ${d.status}\n${d.reasons.concat(Object.entries(freshHelius(d.w)?.profit_quote_samples||{}).map(([k,v])=>`${k} diagnostic: ${JSON.stringify(v)}`)).join('\n')}`).join('\n\n');
 }
 async function copyDiagnostics27(mode){
  const report=diagnosticsText27(mode), status=document.getElementById('hCopyStatus'), box=document.getElementById('hCopyFallback');box.hidden=false;box.value=report;
@@ -782,7 +782,7 @@ async function copyDiagnostics27(mode){
  status.textContent='Automatic copy unavailable. Copy the selected text manually or use Export Diagnostics.';
 }
 function exportDiagnostics27(){
- const url=URL.createObjectURL(new Blob([diagnosticsText27()],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='SolScope-V42-diagnostics.txt';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);document.getElementById('hCopyStatus').textContent='Report download requested.';
+ const url=URL.createObjectURL(new Blob([diagnosticsText27()],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='SolScope-V43-diagnostics.txt';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);document.getElementById('hCopyStatus').textContent='Report download requested.';
 }
 function renderHDiagnostics(){
  const el=document.getElementById('hReasons');if(!el)return;
@@ -798,6 +798,23 @@ const numericSelector = '.tfilter,.v2filter,.hfilter,.qfilter,#fPnlMin,#fPnlMax,
 function normalizeNumericInputs(){document.querySelectorAll(numericSelector).forEach(e=>{const v=normalizeDigits(e.value);if(v!==e.value)e.value=v;});}
 document.addEventListener('input',e=>{if(e.target.matches(numericSelector)){const v=normalizeDigits(e.target.value);if(v!==e.target.value)e.target.value=v;}},true);
 
+function renderClosest43(rules){
+ const root=document.getElementById('closest43');if(!root)return;
+ const rows=hDiagnostics.filter(d=>creator34(d.w)?.dev_status==='clear').map(d=>{
+ const h=freshHelius(d.w);let total=0,earned=0,known=0;const issues=[];
+ for(const e of rules){const k=e.dataset.key,l=Number(e.value),min=e.dataset.bound==='min';let v=h?(k==='swap_coverage_pct'?swapCoverage(h):h[k]):null;
+ if(h?.verified_fast40?.length&&k==='min_hold_seconds'){const t=Math.min(...h.verified_fast40.map(x=>x.seconds));v=Number.isFinite(v)?Math.min(v,t):t;}
+ const weight=/hold_seconds|first_sell|fast_sell/.test(k)?3:1;total+=weight;
+ if(!Number.isFinite(v)){issues.push(k+': unavailable');continue;}known+=weight;
+ const pass=min?v>=l:v<=l;const fit=pass?1:min&&l>0?Math.max(0,v/l):!min&&l>=0?Math.max(0,1-(v-l)/100):0;earned+=weight*Math.min(1,fit);
+ if(!pass)issues.push(k+': '+Number(v.toFixed(2))+' (target '+(min?'>=':'<=')+l+')');}
+ const perfect=!!h&&rules.length>0&&d.status==='PASS SAMPLE';const early=d.status==='EARLY REJECTED';const score=total?Math.min(perfect?100:99,Math.round(100*earned/total)):0;
+ return {d,h,score,known,total,issues,perfect,early};
+ }).sort((a,b)=>Number(b.perfect)-Number(a.perfect)||Number(a.early)-Number(b.early)||b.score-a.score||b.known-a.known);
+ root.replaceChildren();const summary=document.createElement('p');summary.textContent=`Perfect: ${rows.filter(r=>r.perfect).length} | Non-Dev candidates: ${rows.length} | Top 10`;root.append(summary);
+ for(const r of rows.slice(0,10)){const box=document.createElement('details');box.style.cssText='margin:8px 0;padding:8px;border:1px solid #53606a;border-radius:6px';const title=document.createElement('summary');title.textContent=(r.perfect?'🟢 Perfect Match (sample)':r.early?'🔴 Early rejected — review only':r.d.status==='REJECTED'?'🟡 Near Match':'🟠 Watchlist — unverified')+' | '+r.score+'% | '+r.d.w.address.slice(0,8);box.append(title);const addr=document.createElement('p');addr.textContent=r.d.w.address;box.append(addr);const link=document.createElement('a');link.href='https://gmgn.ai/sol/address/'+encodeURIComponent(r.d.w.address);link.target='_blank';link.rel='noopener';link.textContent='Open GMGN';box.append(link);const copy=document.createElement('button');copy.className='btn btn-ghost';copy.textContent='Copy address';copy.onclick=async()=>{try{await navigator.clipboard.writeText(r.d.w.address);copy.textContent='Copied';}catch{copy.textContent='Select address above to copy';}};box.append(copy);const pre=document.createElement('pre');pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px';pre.textContent='Evidence coverage (weighted): '+(r.total?Math.round(100*r.known/r.total):0)+'%\n'+[...r.issues,...r.d.reasons].join('\n');box.append(pre);root.append(box);}
+ if(!rows.length)root.append('No verified Non-Dev candidates in current queue.');
+}
 function applyFilters() {
   normalizeNumericInputs();
   const g=id=>document.getElementById(id)?.value.trim()||'';
@@ -861,6 +878,7 @@ function applyFilters() {
     return !hrules.length||(!violations.length&&!missing.length&&(!partial||document.getElementById('hPartial').checked));
   });
   renderHDiagnostics();
+  renderClosest43(hrules);
   const fv=({pnl:w=>w.pnl,winrate:w=>w.winrate,holdtime:w=>w.holdMins,trades:w=>w.trades})[sortField]||(w=>w.pnl);
   filtered.sort((a,b)=>sortAsc?fv(a)-fv(b):fv(b)-fv(a));
 
