@@ -202,7 +202,7 @@
   </div>
 </header>
 
-<main><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>V42 — dEdge diagnostics (0 Helius requests)</strong><div style="margin:10px 0"><button type="button" class="btn btn-teal" id="dedgeImport36" onclick="importDedge36()" style="width:100%;justify-content:center;white-space:normal">Import dEdge Wallets</button></div><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><label>Min WR % <input class="fi fi-sm" type="number" id="deWr38" min="70" max="100" value="70" onchange="applyFilters()"></label><label>Min hold (s) <input class="fi fi-sm" type="number" id="deHold38" min="60" value="60" onchange="applyFilters()"></label></div><p style="font-size:12px">These settings can tighten, but not lower, the agreed minimums. Import again to refresh the report.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue</label><details id="dedgeDetails37"><summary>Rejection details</summary><pre id="dedgeReport37" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px"></pre></details><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
+<main><div id="discoverTimer43" role="status" style="margin:12px;padding:10px 12px;border:1px solid #53606a;border-radius:8px;font-variant-numeric:tabular-nums">Auto-Discover timer: 00:00:00 — Idle</div><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>V42.1 — dEdge diagnostics (0 Helius requests)</strong><div style="margin:10px 0"><button type="button" class="btn btn-teal" id="dedgeImport36" onclick="importDedge36()" style="width:100%;justify-content:center;white-space:normal">Import dEdge Wallets</button></div><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><label>Min WR % <input class="fi fi-sm" type="number" id="deWr38" min="70" max="100" value="70" onchange="applyFilters()"></label><label>Min hold (s) <input class="fi fi-sm" type="number" id="deHold38" min="60" value="60" onchange="applyFilters()"></label></div><p style="font-size:12px">These settings can tighten, but not lower, the agreed minimums. Import again to refresh the report.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue</label><details id="dedgeDetails37"><summary>Rejection details</summary><pre id="dedgeReport37" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px"></pre></details><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
 <div class="wrap">
 
   <!-- Stats (smart money only — trending & CA never affect this) -->
@@ -631,8 +631,19 @@ async function startScrape() {
   normalizeNumericInputs();
   if (scraping) return;
   scraping = true;
+  const timer = document.getElementById('discoverTimer43');
+  const started = Date.now();
+  let outcome = 'Finished';
+  const tick = (state) => {
+    const sec = Math.max(0, Math.floor((Date.now()-started)/1000));
+    const elapsed = [Math.floor(sec/3600), Math.floor(sec/60)%60, sec%60].map(n=>String(n).padStart(2,'0')).join(':');
+    timer.textContent = `Auto-Discover timer: ${elapsed} — ${state}`;
+  };
+  tick('Running');
+  const timerId = setInterval(()=>tick('Running'), 250);
   const btn = document.getElementById('scrapeBtn');
   btn.disabled=true; btn.textContent='⟳ Running…';
+  try {
   document.getElementById('logPanel').innerHTML='';
   document.getElementById('logPanel').style.display='block';
   setStatus('Scraping…','running'); setProgress(2);
@@ -643,7 +654,6 @@ async function startScrape() {
   const useGmgn   = document.getElementById('cfgGmgn').checked;
   const useTrend  = document.getElementById('cfgTrending').checked;
 
-  try {
     let lb=0, tr=0;
     if (useGmgn) { const seen=new Set(wallets.map(w=>w.address)); lb=await scrapeLeaderboards(minWr,minPnl,minTrades,seen); }
     if (useTrend){ const seen=new Set(trending.map(w=>w.address)); tr=await scrapeTrendingWallets(seen); if(document.getElementById("t24auto").checked) await runT24(); }
@@ -651,9 +661,11 @@ async function startScrape() {
     setStatus(`Done — ${lb} smart + ${tr} trending`,'done');
     log(`✓ ${lb} smart money + ${tr} trending addresses`,'inf');
     toast(`✓ ${lb} smart money wallets added`);
-  } catch(e) { setStatus('Error','error'); log('Fatal: '+e.message,'err'); }
-
-  scraping=false; btn.disabled=false; btn.textContent='▶ Auto-Discover';
+  } catch(e) { outcome='Error'; setStatus('Error','error'); log('Fatal: '+e.message,'err'); }
+  finally {
+    clearInterval(timerId); tick(outcome);
+    scraping=false; btn.disabled=false; btn.textContent='▶ Auto-Discover';
+  }
 }
 
 // ── CA Lookup ─────────────────────────────────────────────────
