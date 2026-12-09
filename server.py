@@ -254,11 +254,11 @@ def helius_analyze():
         else:
             dev=check_creator(addr)
             if dev['dev_status']!='clear':
-                return {'version':25,'analyzed_at':now,'early_rejected':False,**dev}
+                return {'version':26,'analyzed_at':now,'early_rejected':False,**dev}
         with analysis_db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
-            if row and not offline and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==25 and 'profit_quote_samples' in json.loads(row[1]):
+            if row and not offline and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==26 and 'profit_quote_samples' in json.loads(row[1]):
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return {**cached,**dev}
         try:
             txs=[]; seen=set(); before=None; start=0
@@ -440,14 +440,14 @@ def analyze_sample(addr,txs):
                         if matched:
                             partial+=1; partial_holds.append(float(bought_age/bought_qty))
                     for origin in sale_origins: origins[origin]+=1
-    return {'version':25,'verified_fast40':verified_fast,'min_full_match_hold_seconds':min(full_match_ages,default=None),**profit_sample(addr,txs),'min_first_sell_seconds':min(first_sell.values(),default=None),'early_first_sell_pct':100*sum(v<60 for v in first_sell.values())/len(first_sell) if first_sell else None,'first_sell_tokens':len(first_sell),'matched_tokens':len(matched_mints),'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+    return {'version':26,'verified_fast40':verified_fast,'min_full_match_hold_seconds':min(full_match_ages,default=None),**profit_sample(addr,txs),'min_first_sell_seconds':min(first_sell.values(),default=None),'early_first_sell_pct':100*sum(v<60 for v in first_sell.values())/len(first_sell) if first_sell else None,'first_sell_tokens':len(first_sell),'matched_tokens':len(matched_mints),'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 def profit_sample(addr, txs):
     result=profit_sample_quote(addr,txs)
     result['profit_quote_samples']={}
     for name,mint in [('USDC','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'),('USDT','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB')]:
         q=profit_sample_quote(addr,txs,mint)
-        result['profit_quote_samples'][name]={'tokens':q['profit_tokens'],'pnl':q['profit_pnl_sol'],'win_rate':q['profit_win_rate'],'roi_pct':q['profit_roi_pct'],'coverage_pct':q['profit_coverage_pct'],'exclusions':q['profit_exclusion_reasons'],'scope':'FIFO same-quote only; excludes SOL network fees; no conversion; diagnostic only'}
+        result['profit_quote_samples'][name]={'fallback_swaps':q['profit_fallback_swaps'],'status':q['profit_status'],'tokens':q['profit_tokens'],'pnl':q['profit_pnl_sol'],'win_rate':q['profit_win_rate'],'roi_pct':q['profit_roi_pct'],'coverage_pct':q['profit_coverage_pct'],'exclusions':q['profit_exclusion_reasons'],'scope':'FIFO same-quote only; excludes SOL network fees; no conversion; diagnostic only'}
     return result
 
 def profit_sample_quote(addr, txs, quote=None):
@@ -491,6 +491,18 @@ def profit_sample_quote(addr, txs, quote=None):
         if quote is not None and event and len(assets)==1 and t.get('source') in ('JUPITER','RAYDIUM') and d.get(quote) and d.get(quote)==tr.get(quote) and not d.get(sol):
             q=d[quote]
         fallback=False
+        # Diagnostic-only stablecoin fallback: both wallet balance and transfer legs agree.
+        if quote is not None and t.get('type')=='SWAP' and t.get('source')=='JUPITER' and len(assets)==1 and not d.get(sol) and not any(d.get(x) for x in stable if x!=quote):
+            m0,n0=next(iter(assets.items()))
+            actual=defaultdict(Decimal)
+            for a in t.get('accountData') or []:
+                for v in a.get('tokenBalanceChanges') or []:
+                    if v.get('userAccount')==addr and v.get('mint') in (m0,quote):
+                        r=v['rawTokenAmount']; actual[v['mint']]+=Decimal(r['tokenAmount']).scaleb(-int(r['decimals']))
+            q0=actual[quote]
+            native_event=any((event.get(f) or {}).get('account')==addr and (event.get(f) or {}).get('amount') not in (None,0,'0') for f in ('nativeInput','nativeOutput'))
+            if not native_event and actual[m0]==n0==tr.get(m0) and q0 and q0==tr.get(quote) and q0*n0<0:
+                q=q0; fallback=True; fallback_swaps+=1
         if quote is None and not event and t.get('type')=='SWAP' and len(assets)==1 and not any(d.get(x) for x in stable):
             m0,n0=next(iter(assets.items()))
             # Require independently reported wallet token balance change and matching transfer.
