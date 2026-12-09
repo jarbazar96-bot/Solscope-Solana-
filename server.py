@@ -254,11 +254,11 @@ def helius_analyze():
         else:
             dev=check_creator(addr)
             if dev['dev_status']!='clear':
-                return {'version':27,'analyzed_at':now,'early_rejected':False,**dev}
+                return {'version':28,'analyzed_at':now,'early_rejected':False,**dev}
         with analysis_db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT at,result FROM analyses WHERE addr=?', (addr,)).fetchone()
-            if row and not offline and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==27 and 'profit_quote_samples' in json.loads(row[1]):
+            if row and not offline and now-row[0]<CACHE_TTL and json.loads(row[1]).get('version')==28 and 'profit_quote_samples' in json.loads(row[1]):
                 cached=json.loads(row[1]); cached['analyzed_at']=row[0]; return {**cached,**dev}
         try:
             txs=[]; seen=set(); before=None; start=0
@@ -440,7 +440,7 @@ def analyze_sample(addr,txs):
                         if matched:
                             partial+=1; partial_holds.append(float(bought_age/bought_qty))
                     for origin in sale_origins: origins[origin]+=1
-    return {'version':27,'verified_fast40':verified_fast,'min_full_match_hold_seconds':min(full_match_ages,default=None),**profit_sample(addr,txs),'min_first_sell_seconds':min(first_sell.values(),default=None),'early_first_sell_pct':100*sum(v<60 for v in first_sell.values())/len(first_sell) if first_sell else None,'first_sell_tokens':len(first_sell),'matched_tokens':len(matched_mints),'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
+    return {'version':28,'verified_fast40':verified_fast,'min_full_match_hold_seconds':min(full_match_ages,default=None),**profit_sample(addr,txs),'min_first_sell_seconds':min(first_sell.values(),default=None),'early_first_sell_pct':100*sum(v<60 for v in first_sell.values())/len(first_sell) if first_sell else None,'first_sell_tokens':len(first_sell),'matched_tokens':len(matched_mints),'receipt_sale_pct':100*receipt_sales/sells if sells else None,'transfer_leg_pct':100*(receipt_legs+outgoing_legs)/(buys+sells+receipt_legs+outgoing_legs) if buys+sells+receipt_legs+outgoing_legs else None,'sample_bought_tokens':len(bought_mints),'min_hold_seconds':min(min_lot_ages) if min_lot_ages else None,'match_coverage_pct':100*len(holds)/sells if sells else None,'holding_method':'FIFO quantity-weighted per sale; full purchase matches only','inferred_swaps':inferred,'creator_tracing_deferred':True,'receipt_matched_sells':receipt_sales,'median_receipt_to_sell_seconds':median(receipt_holds) if receipt_holds else None,'avg_receipt_to_sell_seconds':sum(receipt_holds)/len(receipt_holds) if receipt_holds else None,'fast_sell_pct_10s':100*sum(h<=10 for h in holds)/len(holds) if holds else None,'fast_sell_pct_30s':100*sum(h<=30 for h in holds)/len(holds) if holds else None,'fast_sell_pct_60s':100*sum(h<=60 for h in holds)/len(holds) if holds else None,'sale_origin_counts':dict(origins),'partial_matched_sells':partial,'partial_median_hold_seconds':median(partial_holds) if partial_holds else None,'creator_evidence':evidence[:20],'analysis_status':'insufficient_data' if not holds or unmatched or decoded<swaps else 'sample_only','creator_verified':False,'history_may_be_incomplete':True,'sample_transactions':len(txs),'swaps':swaps,'decoded_swaps':decoded,'buy_legs':buys,'sell_legs':sells,'unmatched_sells':unmatched,'matched_sells':len(holds),'median_hold_seconds':median(holds) if holds else None,'avg_hold_seconds':sum(holds)/len(holds) if holds else None,'fast_sells':sum(h<=10 for h in holds) if holds else None,'mint_signals':mint_signals,'creator_status':'suspected' if mint_signals else 'unknown','oldest_timestamp':min((t['timestamp'] for t in valid),default=None),'newest_timestamp':max((t['timestamp'] for t in valid),default=None)}
 
 def profit_sample(addr, txs):
     result=profit_sample_quote(addr,txs)
@@ -528,7 +528,17 @@ def profit_sample_quote(addr, txs, quote=None):
         if (not event and not fallback) or len(assets)!=1 or not q or (any(d.get(m) for m in stable) if quote is None else (d.get(sol) or any(d.get(m) for m in stable if m!=quote) or d.get(quote)!=q)):
             bad.update(assets)
             reason = ('missing_swap_event' if t.get('type')=='SWAP' else 'non_swap_inventory_change') if not event else 'multiple_assets' if len(assets)!=1 else 'missing_or_multiple_sol_legs' if not q else 'stablecoin_leg'
-            for m in assets: reasons[reason].add(m)
+            for m in assets:
+                reasons[reason].add(m)
+                if t.get('type')=='TRANSFER' and not event: reasons['direct_inventory_transfer'].add(m)
+            # Keep inventory chronology even when cost or proceeds are unknown.
+            for m,n in assets.items():
+                if n>0: lots[m].append([n,None])
+                else:
+                    remaining=-n
+                    while remaining>0 and lots[m]:
+                        lot=lots[m][0]; used=min(remaining,lot[0]); remaining-=used; lot[0]-=used
+                        if not lot[0]: lots[m].popleft()
             continue
         m,n=next(iter(assets.items()))
         # Require matching explicit token leg, not merely a transfer in the same transaction.
@@ -540,11 +550,13 @@ def profit_sample_quote(addr, txs, quote=None):
         if t.get('feePayer')==addr and t.get('fee') is None: bad.add(m); reasons['missing_fee'].add(m); continue
         fee=Decimal(str(t.get('fee') or 0))/Decimal(10**9) if quote is None and t.get('feePayer')==addr else Decimal(0)
         if n>0: lots[m].append([n,(-q+fee)/n]); continue
-        remaining=-n; cost=Decimal(0)
+        remaining=-n; cost=Decimal(0); unknown_cost=False
         while remaining>0 and lots[m]:
-            lot=lots[m][0]; used=min(remaining,lot[0]); remaining-=used; lot[0]-=used; cost+=used*lot[1]
+            lot=lots[m][0]; used=min(remaining,lot[0]); remaining-=used; lot[0]-=used; 
+            if lot[1] is None: unknown_cost=True
+            else: cost+=used*lot[1]
             if not lot[0]: lots[m].popleft()
-        if remaining or cost<=0: bad.add(m); reasons['missing_purchase_cost'].add(m); continue
+        if remaining or unknown_cost or cost<=0: bad.add(m); reasons['missing_purchase_cost'].add(m); continue
         totals[m][0]+=cost; totals[m][1]+=q-fee; sale_count[m]+=1
     rows=[(c,r) for m,(c,r) in totals.items() if m not in bad and c>0]
     count=len(rows); cost=sum((c for c,r in rows),Decimal(0)); pnl=sum((r-c for c,r in rows),Decimal(0)); wins=sum(r>c for c,r in rows); losses=sum(r<c for c,r in rows)
