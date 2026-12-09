@@ -202,7 +202,7 @@
   </div>
 </header>
 
-<main><section id="workflow432" style="margin:12px;padding:12px;border:1px solid #53606a;border-radius:8px"><strong>Workflow — V48</strong><p style="font-size:12px;margin:8px 0">Auto-Discover runs both sources. Dev and Helius remain manual. Check filters before scanning.</p><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px"><div style="min-width:0;grid-column:1/-1"><small>STEP 1</small><button class="btn btn-primary" id="scrapeBtn" onclick="startScrape()">▶ Auto-Discover (GMGN + dEdge)</button><div id="wfStatus1" style="font-size:11px;overflow-wrap:anywhere;margin-top:4px" role="status">Ready</div></div><div style="min-width:0"><small>STEP 2</small><button class="btn" id="devScan34" onclick="scanDev34()" style="color:#20d99a">Scan Dev Wallets (0 Helius requests)</button><div id="wfStatus3" style="font-size:11px;overflow-wrap:anywhere;margin-top:4px" role="status">Ready</div></div><div style="min-width:0"><small>STEP 3</small><button class="btn btn-teal" id="hAnalyze" onclick="analyzeFiltered()">Analyze Filtered Wallets</button><div id="wfStatus4" style="font-size:11px;overflow-wrap:anywhere;margin-top:4px" role="status">Ready</div></div></div><button type="button" class="btn" id="closestBtn435" style="margin-top:10px;width:100%;justify-content:center" onclick="toggleResult435('closestPanel431','completePanel434')">Closest Wallets (0)</button><button type="button" class="btn" id="completeBtn434" style="margin-top:8px" onclick="toggleResult435('completePanel434','closestPanel431')">Complete Wallets (0)</button><button type="button" class="btn" id="offlineBtn45" style="margin-top:8px" onclick="offline31()">Reanalyze Stored Samples (0 Helius requests)</button><div id="offlineStatus45" role="status" style="font-size:11px;margin-top:4px"></div><button type="button" class="btn" id="offlineStop45" hidden onclick="stopHelius=true">Stop offline analysis</button><details id="hDiagnostic"><summary>Helius rejection reasons / wallet diagnostics</summary><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><button type="button" class="btn btn-ghost" onclick="copyDiagnostics27('all')">Copy All Diagnostics</button><button type="button" class="btn btn-ghost" onclick="copyDiagnostics27('incomplete')">Copy Incomplete</button><button type="button" class="btn btn-ghost" onclick="copyDiagnostics27('errors')">Copy Errors</button><button type="button" class="btn btn-teal" onclick="exportDiagnostics27()">Export Diagnostics</button></div><p id="hCopyStatus" role="status" aria-live="polite" style="font-size:12px"></p><textarea id="hCopyFallback" readonly hidden style="width:100%;height:160px" aria-label="Diagnostic report for manual copy"></textarea><pre id="hReasons" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:450px;overflow:auto"></pre></details></section><style>#workflow432 .btn{background:rgba(20,241,149,.1);border:1px solid rgba(20,241,149,.35);color:var(--green);width:100%;min-height:44px;white-space:normal;justify-content:center;line-height:1.3;padding:8px;overflow-wrap:anywhere}#workflow432 .btn:hover{background:rgba(20,241,149,.2)}#workflow432 .btn:disabled{opacity:.5;cursor:not-allowed}#closestPanel431,#completePanel434{scroll-margin-top:90px}#closestPanel431:not([open]),#completePanel434:not([open]){display:none}#closestPanel431>summary,#completePanel434>summary{cursor:default}#workflow432 #completeBtn434.has-complete{background:#20d99a;color:#06251a;font-weight:700}</style><div id="discoverTimer43" hidden role="status" style="margin:12px;padding:10px 12px;border:1px solid #53606a;border-radius:8px;font-variant-numeric:tabular-nums">Auto-Discover timer: 00:00:00 — Idle</div><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>V43 — dEdge diagnostics (0 Helius requests)</strong><div style="margin:10px 0"></div><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><label>Min WR % <input class="fi fi-sm" type="number" id="deWr38" min="70" max="100" value="70" onchange="applyFilters()"></label><label>Min hold (s) <input class="fi fi-sm" type="number" id="deHold38" min="60" value="60" onchange="applyFilters()"></label></div><p style="font-size:12px">These settings can tighten, but not lower, the agreed minimums. Run Auto-Discover again to refresh the report.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue (enable to analyze them)</label><details id="dedgeDetails37"><summary>Rejection details</summary><pre id="dedgeReport37" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px"></pre></details><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
+<main><section id="workflow432" style="margin:12px;padding:12px;border:1px solid #53606a;border-radius:8px"><strong>Workflow — V50</strong><p style="font-size:12px;margin:8px 0">Auto-Discover runs both sources. Dev and Helius remain manual. Check filters before scanning.</p><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px"><div style="min-width:0;grid-column:1/-1"><small>STEP 1</small><button class="btn btn-primary" id="scrapeBtn" onclick="startScrape()">▶ Auto-Discover (GMGN + dEdge)</button><div id="wfStatus1" style="font-size:11px;overflow-wrap:anywhere;margin-top:4px" role="status">Ready</div><div id="gmgnSummary49" style="font-size:11px;white-space:pre-wrap">GMGN: Ready</div><div id="edgeSummary49" style="font-size:11px;white-space:pre-wrap">dEdge: Ready</div><div id="pass50a" style="font-size:11px;margin-top:6px;overflow-wrap:anywhere" role="status">Not run yet</div></div><div style="min-width:0"><small>STEP 2</small><button class="btn" id="devScan34" onclick="scanDev34()" style="color:#20d99a">Scan Dev Wallets (0 Helius requests)</button><div id="wfStatus3" style="font-size:11px;overflow-wrap:anywhere;margin-top:4px" role="status">Ready</div><div id="pass50b" style="font-size:11px;margin-top:6px;overflow-wrap:anywhere" role="status">Not run yet</div></div><div style="min-width:0"><small>STEP 3</small><button class="btn btn-teal" id="hAnalyze" onclick="analyzeFiltered()">Analyze Filtered Wallets</button><div id="wfStatus4" style="font-size:11px;overflow-wrap:anywhere;margin-top:4px" role="status">Ready</div><div id="pass50c" style="font-size:11px;margin-top:6px;overflow-wrap:anywhere" role="status">Not run yet</div></div></div><button type="button" class="btn" id="closestBtn435" style="margin-top:10px;width:100%;justify-content:center" onclick="toggleResult435('closestPanel431','completePanel434')">Closest Wallets (0)</button><button type="button" class="btn" id="completeBtn434" style="margin-top:8px" onclick="toggleResult435('completePanel434','closestPanel431')">Complete Wallets (0)</button><button type="button" class="btn" id="offlineBtn45" style="margin-top:8px" onclick="offline31()">Reanalyze Stored Samples (0 Helius requests)</button><div id="offlineStatus45" role="status" style="font-size:11px;margin-top:4px"></div><button type="button" class="btn" id="offlineStop45" hidden onclick="stopHelius=true">Stop offline analysis</button><details id="hDiagnostic"><summary>Helius rejection reasons / wallet diagnostics</summary><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><button type="button" class="btn btn-ghost" onclick="copyDiagnostics27('all')">Copy All Diagnostics</button><button type="button" class="btn btn-ghost" onclick="copyDiagnostics27('incomplete')">Copy Incomplete</button><button type="button" class="btn btn-ghost" onclick="copyDiagnostics27('errors')">Copy Errors</button><button type="button" class="btn btn-teal" onclick="exportDiagnostics27()">Export Diagnostics</button></div><p id="hCopyStatus" role="status" aria-live="polite" style="font-size:12px"></p><textarea id="hCopyFallback" readonly hidden style="width:100%;height:160px" aria-label="Diagnostic report for manual copy"></textarea><pre id="hReasons" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:450px;overflow:auto"></pre></details></section><style>#workflow432 .btn{background:rgba(20,241,149,.1);border:1px solid rgba(20,241,149,.35);color:var(--green);width:100%;min-height:44px;white-space:normal;justify-content:center;line-height:1.3;padding:8px;overflow-wrap:anywhere}#workflow432 .btn:hover{background:rgba(20,241,149,.2)}#workflow432 .btn:disabled{opacity:.5;cursor:not-allowed}#closestPanel431,#completePanel434{scroll-margin-top:90px}#closestPanel431:not([open]),#completePanel434:not([open]){display:none}#closestPanel431>summary,#completePanel434>summary{cursor:default}#workflow432 #completeBtn434.has-complete{background:#20d99a;color:#06251a;font-weight:700}</style><div id="discoverTimer43" hidden role="status" style="margin:12px;padding:10px 12px;border:1px solid #53606a;border-radius:8px;font-variant-numeric:tabular-nums">Auto-Discover timer: 00:00:00 — Idle</div><section style="padding:12px;margin:12px;border:1px solid #53606a;border-radius:8px"><strong>dEdge diagnostics (0 Helius requests)</strong><div style="margin:10px 0"></div><p style="font-size:12px">Separate source screen: WR ≥70%, median hold ≥60s, positive 7d realized SOL. GMGN dollar and multi-period filters do not apply to dEdge-only candidates. Final Dev and Helius filters still apply.</p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"><label>Min WR % <input class="fi fi-sm" type="number" id="deWr38" min="70" max="100" value="70" onchange="applyFilters()"></label><label>Min hold (s) <input class="fi fi-sm" type="number" id="deHold38" min="60" value="60" onchange="applyFilters()"></label></div><p style="font-size:12px">These settings can tighten, but not lower, the agreed minimums. Run Auto-Discover again to refresh the report.</p><label><input type="checkbox" id="dedgeEnable36" onchange="applyFilters()"> Include dEdge-only candidates in Dev / Helius queue (enable to analyze them)</label><details id="dedgeDetails37"><summary>Rejection details</summary><pre id="dedgeReport37" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px"></pre></details><p id="dedgeStatus36" style="white-space:pre-wrap">Not imported yet.</p></section>
 <div class="wrap">
 
   <!-- Stats (smart money only — trending & CA never affect this) -->
@@ -648,7 +648,8 @@ async function startScrape() {
   btn.disabled=true; btn.textContent='⟳ Running…';
   const locked = ['hAnalyze','devScan34','offlineBtn45','t18scan'].map(id=>document.getElementById(id));
   const prior = locked.map(b=>b.disabled); locked.forEach(b=>b.disabled=true);
-  let gmgnFailed=false;
+  let gmgnFailed=false; document.getElementById("pass50a").textContent="Running…";
+  const gs=document.getElementById("gmgnSummary49"), es=document.getElementById("edgeSummary49"); gs.textContent="GMGN: Running…"; es.textContent="dEdge: Waiting…";
   try {
   document.getElementById('logPanel').innerHTML='';
   document.getElementById('logPanel').style.display='block';
@@ -664,16 +665,23 @@ async function startScrape() {
     if (useGmgn) { const seen=new Set(wallets.map(w=>w.address)); lb=await scrapeLeaderboards(minWr,minPnl,minTrades,seen); }
     if (useTrend){ const seen=new Set(trending.map(w=>w.address)); tr=await scrapeTrendingWallets(seen); }
     save(); applyFilters(); setProgress(100); badges();
+    gs.textContent=`GMGN: ${useGmgn?lb+" new smart":"Leaderboard disabled"} | ${useTrend?tr+" new trending":"Trending disabled"}`;
     setStatus(`Done — ${lb} smart + ${tr} trending`,'done');
     log(`✓ ${lb} smart money + ${tr} trending addresses`,'inf');
     toast(`✓ ${lb} smart money wallets added`);
-  } catch(e) { gmgnFailed=true; log('GMGN: '+e.message,'err'); }
+  } catch(e) { gmgnFailed=true; gs.textContent='GMGN error: '+e.message; log('GMGN: '+e.message,'err'); }
   finally {
-    let edgeOK=false;
+    let edgeOK=false; es.textContent="dEdge: Running…";
     try { edgeOK=await importDedge36(true); } catch(e) { log('dEdge: '+e.message,'err'); }
+    es.textContent='dEdge: '+(edgeOK?(document.getElementById('dedgeStatus36').textContent.split('\n')[1]||'Finished'):'Failed — see diagnostics');
     outcome=gmgnFailed||!edgeOK?'Finished with source errors':'Finished';
     setStatus(outcome,gmgnFailed||!edgeOK?'error':'done');
     locked.forEach((b,i)=>b.disabled=prior[i]);
+    applyFilters();
+    const gm=new Set(gmgnCandidates.filter(w=>w.source!=='dedge').map(w=>w.address));
+    const de=new Set(wallets.filter(w=>dedgePass36(w._dedge36)).map(w=>w.address));
+    const eligible=new Set(gmgnCandidates.map(w=>w.address));
+    show50('pass50a',`GMGN eligible (stored): ${gm.size} | dEdge eligible (stored): ${de.size}`,`Passed to Dev (unique): ${eligible.size}`,gmgnFailed||!edgeOK?'Source error — includes stored results':'');
     clearInterval(timerId); tick(outcome);
     scraping=false; btn.disabled=false; btn.textContent='▶ Auto-Discover (GMGN + dEdge)';
   }
@@ -783,7 +791,7 @@ function qualityReason(w){
 function diagnosticsText27(mode='all') {
  const rows=hDiagnostics.filter(d=>{if(mode==='all')return true;if(mode==='errors')return d.status==='ERROR';const h=freshHelius(d.w);return !!h&&!h.early_rejected&&(h.analysis_status!=='sample_only'||h.profit_status==='partial'||h.profit_status==='insufficient_data'||d.status==='INSUFFICIENT'||d.status==='PARTIAL');});
  const counts={};for(const d of rows)counts[d.status]=(counts[d.status]||0)+1;
- return `SolScope V47 diagnostics — ${mode} — ${new Date().toISOString()}\nWallets: ${rows.length}\n${Object.entries(counts).map(([k,v])=>`${k}: ${v}`).join(' | ')}\n\n`+rows.map(d=>`${d.w.address} — ${d.status}\n${d.reasons.concat(Object.entries(freshHelius(d.w)?.profit_quote_samples||{}).map(([k,v])=>`${k} diagnostic: ${JSON.stringify(v)}`)).join('\n')}`).join('\n\n');
+ return `SolScope V50 diagnostics (engine V47) — ${mode} — ${new Date().toISOString()}\nWallets: ${rows.length}\n${Object.entries(counts).map(([k,v])=>`${k}: ${v}`).join(' | ')}\n\n`+rows.map(d=>`${d.w.address} — ${d.status}\n${d.reasons.concat(Object.entries(freshHelius(d.w)?.profit_quote_samples||{}).map(([k,v])=>`${k} diagnostic: ${JSON.stringify(v)}`)).join('\n')}`).join('\n\n');
 }
 async function copyDiagnostics27(mode){
  const report=diagnosticsText27(mode), status=document.getElementById('hCopyStatus'), box=document.getElementById('hCopyFallback');box.hidden=false;box.value=report;
@@ -793,7 +801,7 @@ async function copyDiagnostics27(mode){
  status.textContent='Automatic copy unavailable. Copy the selected text manually or use Export Diagnostics.';
 }
 function exportDiagnostics27(){
- const url=URL.createObjectURL(new Blob([diagnosticsText27()],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='SolScope-V45-diagnostics.txt';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);document.getElementById('hCopyStatus').textContent='Report download requested.';
+ const url=URL.createObjectURL(new Blob([diagnosticsText27()],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='SolScope-V50-diagnostics.txt';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);document.getElementById('hCopyStatus').textContent='Report download requested.';
 }
 function renderHDiagnostics(){
  const el=document.getElementById('hReasons');if(!el)return;
@@ -1140,14 +1148,14 @@ for(const event of ['input','change'])document.addEventListener(event,e=>{if(e.t
 async function wait22(until,status){while(!stopHelius&&Date.now()<until){status.textContent=`Helius HTTP 429; retry in ${Math.ceil((until-Date.now())/1000)}s`;await sleep(500);}}
 
 async function analyzeFiltered(resume=false){
- const btn=document.getElementById('hAnalyze'), status=document.getElementById('hStatus');
+ const btn=document.getElementById('hAnalyze'), status=document.getElementById('wfStatus4');
  if(btn.disabled)return;
- status.textContent='Preparing analysis…';
+ status.textContent='Preparing analysis…'; document.getElementById('pass50c').textContent='Running…';
  applyFilters();
  const auto=document.getElementById('hAutoNext').checked;
  const target=candidateLimit(), budget=auto?Math.max(target,Math.min(200,Math.floor(Number(document.getElementById('hAttempts').value)||10))):target;
  const queue=gmgnCandidates.filter(w=>pending34(w)).sort((a,b)=>candidateScore(b)-candidateScore(a)||a.address.localeCompare(b.address)).slice(0,budget);
- if(!queue.length){status.textContent=`No pending candidates. Stored: ${wallets.length}; GMGN eligible: ${gmgnCandidates.length}. Check filters or cached results.`;return;}
+ if(!queue.length){status.textContent=`No pending candidates. Stored: ${wallets.length}; GMGN eligible: ${gmgnCandidates.length}. Check filters or cached results.`; heliusCounts50(0);return;}
  btn.disabled=true; stopHelius=false; let done=0, failed=0, early=0;
  const previous=resume?readRun22():null; let retries=0; saveRun22({until:previous?.until||0,retries});
  
@@ -1172,7 +1180,7 @@ async function analyzeFiltered(resume=false){
  }
  await sleep(350);
  }status.textContent=`${stopHelius?'Stopped':'Finished'} — Done: ${done}, early rejected: ${early}, failed: ${failed}.`;
- }catch(e){status.textContent='Analysis error: '+e.message;log('[Helius] '+e.message,'err');}finally{clearRun22();btn.disabled=false;updateHeliusProgress();}
+ }catch(e){status.textContent='Analysis error: '+e.message;log('[Helius] '+e.message,'err');}finally{clearRun22();btn.disabled=false;updateHeliusProgress();heliusCounts50(done);}
 }
 
 
@@ -1216,12 +1224,12 @@ async function offline31(){
 }
 
 async function scanDev34(){
- const btn=document.getElementById('hAnalyze'), scan=document.getElementById('devScan34'), status=document.getElementById('hStatus');
- if(btn.disabled)return; applyFilters();const queue=gmgnCandidates.filter(w=>!['clear','rejected'].includes(creator34(w)?.dev_status));btn.disabled=true;scan.disabled=true;stopHelius=false;let done=0,errors=0,paused='';
+ const btn=document.getElementById('hAnalyze'), scan=document.getElementById('devScan34'), status=document.getElementById('wfStatus3');
+ if(btn.disabled)return; document.getElementById("pass50b").textContent="Running…"; applyFilters();const queue=gmgnCandidates.filter(w=>!['clear','rejected'].includes(creator34(w)?.dev_status));btn.disabled=true;scan.disabled=true;stopHelius=false;let done=0,errors=0,paused='';
  try{for(const w of queue){if(stopHelius)break;status.textContent=`Dev scan ${done+1}/${queue.length}`;
  try{const r=await fetch(PROXY+'/debug/dev?addr='+encodeURIComponent(w.address));const d=await r.json();if(!r.ok||d.wallet!==w.address||!['clear','rejected','unknown'].includes(d.dev_status))throw Error('Invalid creator response');w._dev34=d;save();applyFilters();if(d.dev_paused){errors++;paused=`GMGN paused: wait at least ${d.retry_after}s, then press Scan Dev Wallets again.`;break;}if(d.dev_status==='unknown')errors++;done++;}catch(e){errors++;w._dev34={dev_status:'unknown',dev_reason:e.message};save();paused='Request failed; resume scan later.';break;}
  if(done<queue.length){const until=Date.now()+10500;while(!stopHelius&&Date.now()<until){status.textContent=`Dev scan ${done}/${queue.length}; next in ${Math.ceil((until-Date.now())/1000)}s`;await sleep(500);}}
- }}finally{btn.disabled=false;scan.disabled=false;applyFilters();updateHeliusUsage();status.textContent=`Dev scan ${paused?'paused':stopHelius?'stopped':'finished'}: ${done}/${queue.length}, ${errors} unknown/errors. ${paused} No Helius history requests.`;}
+ }}finally{btn.disabled=false;scan.disabled=false;applyFilters();updateHeliusUsage();status.textContent=`Dev scan ${paused?'paused':stopHelius?'stopped':'finished'}: ${done}/${queue.length}, ${errors} unknown/errors. ${paused} No Helius history requests.`; const c=gmgnCandidates; show50('pass50b',`Checked this run: ${done}/${queue.length}`,`Non-Dev eligible (total): ${c.filter(w=>creator34(w)?.dev_status==='clear').length}`,`Dev rejected (total): ${c.filter(w=>creator34(w)?.dev_status==='rejected').length}`,`Unknown / untested: ${c.filter(w=>!['clear','rejected'].includes(creator34(w)?.dev_status)).length}`);}
 }
 
 
@@ -1233,11 +1241,21 @@ async function importDedge36(combined=false){
  try{const r=await fetch(PROXY+'/api/dedge/top-wallets');const d=await r.json();if(!r.ok||!Array.isArray(d.wallets))throw Error(d.error||'Invalid dEdge response');const [minWr,minHold]=deLimits38();let added=0,duplicates=0,passed=0;const counts={winRate:0,hold:0,pnl:0,missingWR:0,missingHold:0,missingPnL:0,invalidOrDuplicate:0};const report=[];const map=new Map(wallets.map(w=>[w.address,w]));const seen=new Set();for(const x of d.wallets){const a=x.wallet_address;if(typeof a!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)||seen.has(a)){counts.invalidOrDuplicate++;continue;}seen.add(a);const wr=dedgeNum36(x.win_rate_percent),hold=dedgeNum36(x.hold_p50_s),pnl=dedgeNum36(x.realized_sol_7d);const why=[];if(wr===null){counts.missingWR++;why.push('WR missing');}else if(wr<minWr||wr>100){counts.winRate++;why.push('WR out of range');}if(hold===null){counts.missingHold++;why.push('hold missing');}else if(hold<minHold){counts.hold++;why.push('hold <'+minHold+'s');}if(pnl===null){counts.missingPnL++;why.push('PnL missing');}else if(pnl<=0){counts.pnl++;why.push('PnL <=0');}report.push(`${a} | WR ${wr??'NA'}% | hold ${hold??'NA'}s | 7d SOL ${pnl??'NA'} | ${why.join(', ')||'PASS'}`);if(!dedgePass36(x))continue;passed++;let w=map.get(a);if(w){w._dedge36=x;duplicates++;continue;}w=mkWallet(a,null,null,null,null,'dedge',null);w._dedge36=x;wallets.push(w);map.set(a,w);added++;}save();applyFilters();badges();st.textContent=`Thresholds: WR ≥${minWr}% | hold ≥${minHold}s\nReceived ${d.wallets.length} | Passed ${passed} | New ${added} | Existing ${duplicates}. No Helius requests.\nWR rejected: ${counts.winRate} | Hold rejected: ${counts.hold} | PnL rejected: ${counts.pnl}\nMissing WR: ${counts.missingWR} | Missing hold: ${counts.missingHold} | Missing PnL: ${counts.missingPnL} | Invalid/duplicate: ${counts.invalidOrDuplicate}\nReasons may overlap.`;document.getElementById("dedgeReport37").textContent=report.join("\n");return true;}catch(e){st.textContent='dEdge import failed: '+e.message;return false;}
 }
 
+function show50(id,info,pass,reject='',other=''){
+ const el=document.getElementById(id);el.replaceChildren();
+ for(const [label,color] of [[info,''],[pass,'#20d99a'],[reject,'#ff7777'],[other,'']]){if(!label)continue;const line=document.createElement('div');line.textContent=label;if(color)line.style.color=color;el.append(line);}
+}
+function heliusCounts50(done){
+ const c=hDiagnostics.filter(d=>creator34(d.w)?.dev_status==='clear');
+ const complete=document.getElementById('completeBtn434').textContent.match(/\((\d+)\)/)?.[1]||'0';
+ show50('pass50c',`Analyzed this run: ${done}`,`Complete passed (total): ${complete}`,`Rejected (total): ${c.filter(d=>['REJECTED','EARLY REJECTED'].includes(d.status)).length}`,`Insufficient: ${c.filter(d=>d.status==='INSUFFICIENT').length} | Pending: ${c.filter(d=>d.status==='PENDING').length} | Errors: ${c.filter(d=>d.status==='ERROR').length}`);
+}
+
 // ── Boot ──────────────────────────────────────────────────────
 window.addEventListener('error',e=>{const el=document.getElementById('hStatus');if(el)el.textContent='UI error: '+e.message;const p=document.getElementById('statusPill');if(p)p.textContent='UI error: '+e.message;});
 window.addEventListener('unhandledrejection',e=>{const el=document.getElementById('hStatus');if(el)el.textContent='UI error: '+(e.reason?.message||String(e.reason));const p=document.getElementById('statusPill');if(p)p.textContent='UI error';});
 updateHeliusUsage(); load(); loadFilters22(); setSmartPeriod(smartPeriod); setCAPeriod(caPeriod); applyFilters(); renderTrending(); badges(); previewT18();
 clearRun22();
 </script>
-<script>(()=>{const ids=['scrapeBtn','devScan34','hAnalyze'];const src=['discoverTimer43','hStatus','hStatus'];const update=()=>{ids.forEach((id,i)=>{const b=document.getElementById(id),t=document.getElementById(src[i]),o=document.getElementById('wfStatus'+[1,3,4][i]);if(!b||!t||!o)return;const value=(b.disabled?'Busy / unavailable · ':'')+(t.textContent.trim()||'Ready');if(o.textContent!==value)o.textContent=value;});};const observer=new MutationObserver(update);for(const id of new Set([...ids,...src])){const el=document.getElementById(id);if(el)observer.observe(el,{attributes:true,attributeFilter:['disabled'],childList:true,characterData:true,subtree:true});}update();})();</script></body>
+<script>(()=>{const t=document.getElementById('discoverTimer43'),o=document.getElementById('wfStatus1');const update=()=>{o.textContent=t.textContent;};new MutationObserver(update).observe(t,{childList:true,characterData:true,subtree:true});update();})();</script></body>
 </html>
