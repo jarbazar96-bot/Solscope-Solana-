@@ -614,6 +614,37 @@ def storage64():
         counts={t:db.execute('SELECT COUNT(*) FROM '+t).fetchone()[0] for t in ('analyses','raw_samples','checkpoints','creator_checks')}
     return {'persistent_mount':os.path.ismount('/data'),'free_bytes':disk.free,'total_bytes':disk.total,'database_bytes':sum(os.path.getsize(DB_PATH+x) for x in ('','-wal','-shm','-journal') if os.path.isfile(DB_PATH+x)),'counts':counts,'enhanced_daily_limit':os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'),'credits_verified':False}
 
+# V64B: explicit, authenticated, compressed browser snapshot.
+import hmac
+import zlib
+
+@app.route('/api/v64/snapshot', methods=['GET','POST'])
+def snapshot64():
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.headers.get('X-Storage-Token',''),secret):
+        return {'error':'Storage token required'},403
+    if request.method=='POST':
+        if request.content_length is None or request.content_length>20*1024*1024:
+            return {'error':'Snapshot too large'},413
+        obj=request.get_json(silent=True)
+        if not isinstance(obj,dict) or not isinstance(obj.get('wallets'),list) or not isinstance(obj.get('trending'),list) or not isinstance(obj.get('filters'),dict):
+            return {'error':'Invalid snapshot'},400
+        blob=zlib.compress(json.dumps(obj,separators=(',',':'),ensure_ascii=False).encode(),6)
+        if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1024*1024+3*len(blob):
+            return {'error':'Insufficient free space'},507
+    with analysis_db() as db:
+        db.execute('CREATE TABLE IF NOT EXISTS browser_snapshot (id INTEGER PRIMARY KEY, at REAL, payload BLOB)')
+        if request.method=='GET':
+            row=db.execute('SELECT at,payload FROM browser_snapshot WHERE id=1').fetchone()
+            if not row:return {'error':'No snapshot yet'},404
+            return {'at':row[0],'snapshot':json.loads(zlib.decompress(row[1]))}
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('SELECT at FROM browser_snapshot WHERE id=1').fetchone()
+        if row and obj.get('revision')!=row[0]:return {'error':'Existing snapshot differs; restore first'},409
+        at=time.time()
+        db.execute('INSERT OR REPLACE INTO browser_snapshot VALUES (1,?,?)',(at,blob))
+        return {'at':at,'compressed_bytes':len(blob),'wallets':len(obj['wallets']),'trending':len(obj['trending'])}
+
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
     app.run(host='0.0.0.0', port=port)
