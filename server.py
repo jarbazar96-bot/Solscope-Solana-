@@ -24,7 +24,7 @@ def index():
 def allowed_target(target):
     try:
         u = urlsplit(target)
-        return u.scheme == 'https' and u.netloc == 'gmgn.ai' and u.path.startswith('/defi/quotation/v1/') and not u.fragment
+        return u.scheme == 'https' and u.netloc == 'gmgn.ai' and (u.path.startswith('/defi/quotation/v1/') or re.fullmatch(r'/api/v1/wallet_stat/sol/[1-9A-HJ-NP-Za-km-z]{32,44}/7d', u.path) or re.fullmatch(r'/pf/api/v1/wallet/sol/[1-9A-HJ-NP-Za-km-z]{32,44}/profit_stat/7d', u.path)) and not u.fragment
     except ValueError:
         return False
 
