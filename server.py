@@ -1290,6 +1290,29 @@ def compare_s():
             except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
     return {'version':'V64S','wallets':wallets,'old':dict(old),'experimental':dict(new),'sample_errors':errors,'read_only':True,'helius_requests':0,'warning':'SOL only; conservative exclusions unchanged; no production qualification changes.'}
 
+def coverage_t(addr, txs):
+    from collections import Counter
+    valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
+    times=[t['timestamp'] for t in valid]
+    r=profit_sample_quote_s(addr,valid)
+    types=Counter(t.get('type') or 'UNKNOWN' for t in valid)
+    return {'wallet':addr,'transactions':len(txs),'valid':len(valid),'span_seconds':max(times)-min(times) if times else None,'oldest':min(times) if times else None,'newest':max(times) if times else None,'swap_count':types['SWAP'],'unknown_count':types['UNKNOWN'],'missing_purchase_cost':r['profit_exclusion_reasons'].get('missing_purchase_cost',0),'profit_tokens':r['profit_tokens'],'excluded_matched_sales':r['diagnostic_excluded_matched_sales'],'profit_coverage_pct':r['profit_coverage_pct']}
+
+@app.route('/api/helius/coverage-t',methods=['GET','POST'])
+def audit_t():
+    if request.method=='GET':
+        return Response('<meta name="viewport" content="width=device-width,initial-scale=1"><h3>V64T offline coverage audit</h3><form method="post"><input type="password" name="token" placeholder="Storage token" required><button>Run audit</button></form>',mimetype='text/html',headers={'Cache-Control':'no-store'})
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.form.get('token',''),secret): return {'error':'Storage token required'},403
+    rows=[]; errors=0
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute('PRAGMA query_only=ON')
+        for addr,raw in db.execute('SELECT addr,txs FROM raw_samples'):
+            try: rows.append(coverage_t(addr,json.loads(raw)))
+            except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
+    ranked=sorted((r for r in rows if r['missing_purchase_cost'] and r['swap_count']),key=lambda r:(-r['excluded_matched_sales'],-r['missing_purchase_cost'],r['wallet']))
+    return {'version':'V64T','read_only':True,'helius_requests':0,'wallets':len(rows),'sample_errors':errors,'span_under_day':sum(r['span_seconds'] is not None and r['span_seconds']<86400 for r in rows),'missing_purchase_wallets':sum(bool(r['missing_purchase_cost']) for r in rows),'review_candidates':ranked[:5],'rows':rows,'warning':'Review priority only; missing cost can reflect transfers or unsupported swaps, not necessarily missing history. No qualification changes.'}
+
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
 if __name__ == '__main__':
