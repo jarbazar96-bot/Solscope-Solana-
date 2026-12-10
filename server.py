@@ -670,6 +670,22 @@ def auto_state64():
     with contextlib.closing(auto_db64()) as db:
         return db.execute('SELECT enabled,last,report FROM auto64_state WHERE id=1').fetchone()
 
+def snapshot_seeds64(db):
+    row=db.execute("SELECT payload FROM browser_snapshot WHERE id=1").fetchone() if db.execute("SELECT 1 FROM sqlite_master WHERE name='browser_snapshot'").fetchone() else None
+    if not row: return []
+    data=json.loads(zlib.decompress(row[0]))
+    result=[]
+    for w in data.get('wallets',[]):
+        if not isinstance(w,dict): continue
+        a=w.get('address'); periods=w.get('_periods') or {}; d=periods.get('7d') or {}; m=periods.get('30d') or {}
+        try:
+            if not isinstance(a,str) or not re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): continue
+            if not (0.7<=float(d['winrate'])<=1 and float(d['holdMins'])>=1 and float(d['pnl'])>0 and float(d['trades'])>=30 and float(m['pnl'])>0): continue
+            if re.search(r'bot|sniper',str(w.get('tag','')),re.I): continue
+        except (ValueError,TypeError,KeyError): continue
+        result.append((a,'snapshot',{}))
+    return result
+
 def auto_cycle64():
     if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1048576:
         return 'Paused: less than 64 MiB free',0,0
@@ -699,6 +715,14 @@ def auto_cycle64():
     with contextlib.closing(auto_db64()) as db, db:
         if not db.execute('SELECT enabled FROM auto64_state WHERE id=1').fetchone()[0]: return 'Stopped',0,0
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
+        try:
+            seeds=snapshot_seeds64(db)
+            known={r[0] for r in db.execute('SELECT address FROM auto64_queue')}
+            live={r[0] for r in rows}
+            fresh=[r for r in seeds if r[0] not in known and r[0] not in live][:25]
+            rows.extend(fresh)
+            reports.append('Snapshot eligible seeds: '+str(len(seeds))+'; new batch: '+str(len(fresh)))
+        except Exception as e: reports.append('Snapshot error: '+type(e).__name__)
         added=duplicates=0
         for a,s,w in rows:
             exists=db.execute('SELECT source FROM auto64_queue WHERE address=?',(a,)).fetchone()
@@ -782,12 +806,13 @@ def cross68(payload):
     if not isinstance(payload,dict) or payload.get('code') != 0: return 'missing','GMGN response unavailable'
     d=payload.get('data')
     if not isinstance(d,dict): return 'missing','GMGN data unavailable'
-    v=d.get('winrate_7d',d.get('winrate'))
+    v=d.get('winrate_7d')
+    if v is None: v=d.get('winrate')
     try:
         if isinstance(v,bool): raise ValueError()
         wr=float(v)
         if not 0<=wr<=1: raise ValueError()
-    except (ValueError,TypeError): return 'missing','GMGN win rate unavailable'
+    except (ValueError,TypeError): return 'missing','GMGN win rate unavailable; data keys: '+','.join(str(k) for k in list(d)[:35])
     return ('rejected' if wr<0.70 else 'clear'), 'GMGN 7d win rate %.2f%%'%(wr*100)
 
 def auto_cross68():
@@ -796,7 +821,7 @@ def auto_cross68():
         rows=db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto68_cross c ON q.address=c.address WHERE r.status='clear' AND r.checked>=? AND (c.checked IS NULL OR c.checked<?) ORDER BY COALESCE(c.checked,0),q.address",(time.time()-86400,time.time()-900)).fetchall()
     for addr,source,payload in rows:
         try:
-            if screen66(source,json.loads(payload))[0]!='prequalified': continue
+            if source!='snapshot' and screen66(source,json.loads(payload))[0]!='prequalified': continue
         except (ValueError,TypeError,AttributeError): continue
         status,reason='missing','No verified GMGN 7d win rate'
         attempts=[]; rates=[]
@@ -805,10 +830,14 @@ def auto_cross68():
                 r=scraper.get(url,timeout=10,headers=HEADERS,allow_redirects=False)
                 r.raise_for_status(); j=r.json(); d=j.get('data')
                 if isinstance(d,dict) and (d.get('wallet_address') or d.get('address') or addr)!=addr: raise ValueError('address mismatch')
-                st,why=cross68(j); attempts.append(label+': '+why)
+                st,why=cross68(j); attempts.append(label+' HTTP '+str(r.status_code)+': '+why)
                 if st!='missing': rates.append((st,why))
                 if st=='rejected': break
-            except Exception as e: attempts.append(label+': '+type(e).__name__+(' '+str(e.response.status_code) if getattr(e,'response',None) is not None else ''))
+                time.sleep(0.65)
+            except Exception as e:
+                code=getattr(getattr(e,'response',None),'status_code',None)
+                attempts.append(label+': '+type(e).__name__+' HTTP '+str(code))
+                if code in (403,429): break
         if rates: status,reason=rates[-1]
         reason=('; '.join(attempts))[:500]
         with contextlib.closing(auto_db64()) as db, db:
@@ -833,16 +862,17 @@ def auto_api64():
         for address,source,payload in db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address WHERE r.status='clear' AND r.checked>=?",(time.time()-86400,)):
             try: status,reason=screen66(source,json.loads(payload))
             except (ValueError,TypeError,AttributeError): status,reason='missing','Invalid payload'
-            if status=='prequalified':
+            if status=='prequalified' or source=='snapshot':
                 cross=db.execute('SELECT status,reason FROM auto68_cross WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
                 if not cross: status='cross_pending'
                 elif cross[0]!='clear': status='cross_rejected' if cross[0]=='rejected' else 'cross_missing'
+                elif source=='snapshot': status='missing' # fresh trading metrics still required
             screening[status]+=1
             if status=='prequalified' and len(shortlist)<100: shortlist.append({'address':address,'source':source})
     with contextlib.closing(auto_db64()) as db:
         cross_detail=db.execute('SELECT status,reason FROM auto68_cross ORDER BY checked DESC LIMIT 1').fetchone()
     if cross_detail: report += '; GMGN check: '+cross_detail[0]+' — '+cross_detail[1]
-    return {'version':'V64I','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+    return {'version':'V64J','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
