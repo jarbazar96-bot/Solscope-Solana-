@@ -662,6 +662,7 @@ def auto_db64():
             except sqlite3.OperationalError as e:
                 if 'duplicate column' not in str(e).lower(): raise
     db.execute('CREATE TABLE IF NOT EXISTS auto65_review (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS auto68_cross (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
     db.commit()
     return db
 
@@ -736,7 +737,9 @@ def auto_loop64():
                     except Exception as e:
                         app.logger.exception('Discovery cycle failed'); report,added,duplicates='Cycle failed: '+type(e).__name__,0,0
                     with contextlib.closing(auto_db64()) as db, db: db.execute('UPDATE auto64_state SET last=?,report=?,cycles=cycles+1,added=?,duplicates=?,started=0 WHERE id=1',(time.time(),report,added,duplicates))
-                if enabled: auto_review65()
+                if enabled:
+                    auto_review65()
+                    auto_cross68()
         except Exception: app.logger.exception('V64E discovery failed')
         time.sleep(10)
 
@@ -773,6 +776,34 @@ def screen66(source, w):
     missing=[name for v,m,name in checks if v is None]+(['activity'] if age is None else [])
     return ('rejected',', '.join(failed)) if failed else ('missing',', '.join(missing)) if missing else ('prequalified','Helius verification pending')
 
+def cross68(payload):
+    if not isinstance(payload,dict) or payload.get('code') != 0: return 'missing','GMGN response unavailable'
+    d=payload.get('data')
+    if not isinstance(d,dict): return 'missing','GMGN data unavailable'
+    v=d.get('winrate_7d',d.get('winrate'))
+    try:
+        if isinstance(v,bool): raise ValueError()
+        wr=float(v)
+        if not 0<=wr<=1: raise ValueError()
+    except (ValueError,TypeError): return 'missing','GMGN win rate unavailable'
+    return ('rejected' if wr<0.70 else 'clear'), 'GMGN 7d win rate %.2f%%'%(wr*100)
+
+def auto_cross68():
+    if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1048576: return
+    with contextlib.closing(auto_db64()) as db:
+        rows=db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto68_cross c ON q.address=c.address WHERE r.status='clear' AND r.checked>=? AND (c.checked IS NULL OR c.checked<?) ORDER BY COALESCE(c.checked,0),q.address",(time.time()-86400,time.time()-3600)).fetchall()
+    for addr,source,payload in rows:
+        try:
+            if screen66(source,json.loads(payload))[0]!='prequalified': continue
+        except (ValueError,TypeError,AttributeError): continue
+        try:
+            r=scraper.get(f'https://gmgn.ai/defi/quotation/v1/smartmoney/sol/walletNew/{addr}?period=7d',timeout=10,headers=HEADERS,allow_redirects=False)
+            r.raise_for_status(); status,reason=cross68(r.json())
+        except Exception: status,reason='missing','GMGN request failed'
+        with contextlib.closing(auto_db64()) as db, db:
+            db.execute('INSERT OR REPLACE INTO auto68_cross VALUES (?,?,?,?)',(addr,time.time(),status,reason))
+        break
+
 @app.route('/api/v64/auto',methods=['GET','POST'])
 def auto_api64():
     secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
@@ -786,14 +817,18 @@ def auto_api64():
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
         cycles,added,duplicates,started=db.execute('SELECT cycles,added,duplicates,started FROM auto64_state WHERE id=1').fetchone()
         review=dict(db.execute('SELECT status,COUNT(*) FROM auto65_review WHERE checked>=? GROUP BY status',(time.time()-86400,)).fetchall())
-        screening={'rejected':0,'missing':0,'prequalified':0}
+        screening={'rejected':0,'missing':0,'prequalified':0,'cross_pending':0,'cross_rejected':0,'cross_missing':0}
         shortlist=[]
         for address,source,payload in db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address WHERE r.status='clear' AND r.checked>=?",(time.time()-86400,)):
             try: status,reason=screen66(source,json.loads(payload))
             except (ValueError,TypeError,AttributeError): status,reason='missing','Invalid payload'
+            if status=='prequalified':
+                cross=db.execute('SELECT status,reason FROM auto68_cross WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
+                if not cross: status='cross_pending'
+                elif cross[0]!='clear': status='cross_rejected' if cross[0]=='rejected' else 'cross_missing'
             screening[status]+=1
             if status=='prequalified' and len(shortlist)<100: shortlist.append({'address':address,'source':source})
-    return {'screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+    return {'version':'V64H','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
