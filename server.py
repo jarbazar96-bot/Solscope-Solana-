@@ -756,9 +756,21 @@ def screen66(source, w):
         wr=num('winrate_7d','winrate'); wr=wr*100 if wr is not None and 0<=wr<=1 else None
         hold=num('avg_holding_period_7d','avg_holding_peroid'); profit=num('realized_profit_7d','realized_profit')
         b=num('buy_7d'); s=num('sell_7d'); trades=b+s if b is not None and s is not None else None
-    checks=((wr,70,'win rate'),(hold,60,'holding'),(profit,0,'profit'),(trades,20,'trades'))
-    failed=[name for v,m,name in checks if v is not None and (v<m or (name=='profit' and v==0) or (name=='win rate' and v>100))]
-    missing=[name for v,m,name in checks if v is None]
+    checks=[(wr,70,'win rate'),(hold,60,'holding'),(profit,0,'profit'),(trades,30,'trades')]
+    if source=='dedge':
+        checks.append((num('tokens_traded'),10,'tokens'))
+        age=num('last_trade_age_hours')
+    else:
+        checks.append((num('realized_profit_30d'),0,'profit'))
+        last=num('last_active_timestamp')
+        age=(time.time()-last)/3600 if last is not None else None
+    failed_extra=[]
+    if age is not None and not 0<=age<=48: failed_extra.append('activity')
+    tags=w.get('tags')
+    if isinstance(tags,list) and any(re.search(r'bot|sniper',str(t),re.I) for t in tags): failed_extra.append('bot/sniper')
+    if source=='dedge' and w.get('followable') is False: failed_extra.append('not followable')
+    failed=failed_extra+[name for v,m,name in checks if v is not None and (v<m or (name=='profit' and v==0) or (name=='win rate' and v>100))]
+    missing=[name for v,m,name in checks if v is None]+(['activity'] if age is None else [])
     return ('rejected',', '.join(failed)) if failed else ('missing',', '.join(missing)) if missing else ('prequalified','Helius verification pending')
 
 @app.route('/api/v64/auto',methods=['GET','POST'])
