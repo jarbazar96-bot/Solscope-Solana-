@@ -768,6 +768,7 @@ def auto_loop64():
                 if enabled:
                     auto_review65()
                     auto_cross68()
+                    auto_helius70()
         except Exception: app.logger.exception('V64E discovery failed')
         time.sleep(10)
 
@@ -829,7 +830,7 @@ def auto_cross68():
         rows=db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto68_cross c ON q.address=c.address WHERE r.status='clear' AND r.checked>=? AND (c.checked IS NULL OR c.checked<?) ORDER BY COALESCE(c.checked,0),q.address",(time.time()-86400,time.time()-900)).fetchall()
     for addr,source,payload in rows:
         try:
-            if source!='snapshot' and screen66(source,json.loads(payload))[0]=='rejected': continue
+            if screen66(source,json.loads(payload))[0]=='rejected': continue
         except (ValueError,TypeError,AttributeError): continue
         status,reason='missing','No verified GMGN 7d win rate'
         merged={}
@@ -859,6 +860,39 @@ def auto_cross68():
             if merged: db.execute('INSERT OR REPLACE INTO auto69_metrics VALUES (?,?,?)',(addr,time.time(),json.dumps(merged)))
         break
 
+def auto_helius70():
+    # Explicit opt-in; existing global request budget remains authoritative.
+    if os.environ.get('SOLSCOPE_AUTO_HELIUS','0') != '1': return
+    try: cap=int(os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'))
+    except ValueError: return
+    if cap<=0 or shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 80*1048576: return
+    with contextlib.closing(analysis_db()) as db:
+        if db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]>=cap: return
+    with contextlib.closing(auto_db64()) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS auto70_sample (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
+        db.commit()
+        rows=db.execute("SELECT q.address,q.source,q.payload,c.status FROM auto64_queue q JOIN auto65_review r ON q.address=r.address JOIN auto68_cross c ON q.address=c.address LEFT JOIN auto70_sample h ON q.address=h.address WHERE r.status='clear' AND r.checked>=? AND c.status IN ('missing','clear') AND (h.checked IS NULL OR h.checked<?) ORDER BY COALESCE(h.checked,0),q.address",(time.time()-86400,time.time()-86400)).fetchall()
+        for addr,source,payload,cross in rows:
+            if screen66(source,json.loads(payload))[0]=='prequalified': break
+        else: return
+    if not auto_state64()[0]: return
+    with app.test_request_context('/api/helius/analyze',query_string={'addr':addr,'strict60':'1'}):
+        result=helius_analyze()
+    if isinstance(result,tuple): result=result[0]
+    status,reason=sample70(result)
+    with contextlib.closing(auto_db64()) as db, db:
+        db.execute('INSERT OR REPLACE INTO auto70_sample VALUES (?,?,?,?)',(addr,time.time(),status,reason))
+
+def sample70(r):
+    if not isinstance(r,dict) or r.get('error'): return 'missing',str(r.get('error','Invalid response') if isinstance(r,dict) else 'Invalid response')[:200]
+    if r.get('dev_status')!='clear': return 'missing','Dev not clear'
+    if r.get('strict_stop40') or r.get('verified_fast40'): return 'rejected','Verified fast sale'
+    if r.get('profit_status')!='sample_only' or r.get('profit_tokens',0)<20 or r.get('analysis_status')!='sample_only' or r.get('profit_coverage_pct')!=100 or r.get('match_coverage_pct')!=100: return 'missing','Incomplete sample'
+    wr=r.get('profit_win_rate'); hold=r.get('min_full_match_hold_seconds'); pnl=r.get('profit_pnl_sol')
+    if None in (wr,hold,pnl): return 'missing','Missing metrics'
+    if wr<70 or hold<60 or pnl<=0: return 'rejected','Sample thresholds failed'
+    return 'sample_pass','Sample passed; full 7d verification still required'
+
 @app.route('/api/v64/auto',methods=['GET','POST'])
 def auto_api64():
     secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
@@ -881,7 +915,7 @@ def auto_api64():
                 extra=db.execute('SELECT payload FROM auto69_metrics WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
                 if extra:
                     combined=json.loads(payload); combined.update(json.loads(extra[0])); status,reason=screen66('gmgn',combined)
-            if status=='prequalified' or source=='snapshot':
+            if status=='prequalified':
                 cross=db.execute('SELECT status,reason FROM auto68_cross WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
                 if not cross: status='cross_pending'
                 elif cross[0]!='clear': status='cross_rejected' if cross[0]=='rejected' else 'cross_missing'
@@ -891,7 +925,12 @@ def auto_api64():
     with contextlib.closing(auto_db64()) as db:
         cross_detail=db.execute('SELECT status,reason FROM auto68_cross ORDER BY checked DESC LIMIT 1').fetchone()
     if cross_detail: report += '; GMGN check: '+cross_detail[0]+' — '+cross_detail[1]
-    return {'version':'V64K','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+    with contextlib.closing(analysis_db()) as db:
+        used=db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]
+    with contextlib.closing(auto_db64()) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS auto70_sample (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
+        samples=dict(db.execute('SELECT status,COUNT(*) FROM auto70_sample GROUP BY status').fetchall())
+    return {'helius_samples':samples,'helius_auto':os.environ.get('SOLSCOPE_AUTO_HELIUS','0')=='1','version':'V64L','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':used}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
