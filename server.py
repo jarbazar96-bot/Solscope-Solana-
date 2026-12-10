@@ -1001,6 +1001,47 @@ def helius_probe5():
             result.update({k:a.get(k) for k in ('analysis_status','profit_status','profit_win_rate','profit_tokens','profit_coverage_pct','match_coverage_pct','avg_hold_seconds','median_hold_seconds','min_full_match_hold_seconds','oldest_timestamp','newest_timestamp','profit_exclusion_reasons','unmatched_sells')})
         return result
 
+@app.route('/api/helius/probe-swap', methods=['GET','POST'])
+def helius_probe_swap():
+    addr='2vxDwiGmTnHqBFXX4KQEZEPLyKYpGDnEuZDfx9tpdpmC'
+    if request.method=='GET':
+        return Response('<meta name="viewport" content="width=device-width,initial-scale=1"><h3>SWAP comparison (max 2 requests, once)</h3><form method="post"><input type="password" name="token" placeholder="Storage token" required><button>Run test</button></form>',mimetype='text/html',headers={'Cache-Control':'no-store'})
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.form.get('token',''),secret): return {'error':'Storage token required'},403
+    key=parse_qs(urlsplit(os.environ.get('HELIUS_RPC_URL','')).query).get('api-key',[''])[0]
+    if not key: return {'error':'Helius key missing'},503
+    with _analysis_lock:
+        with analysis_db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS probe_swap_once (id INTEGER PRIMARY KEY)')
+            if db.execute('SELECT id FROM probe_swap_once WHERE id=1').fetchone(): return {'error':'Test already reserved'},409
+            try: cap=int(os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'))
+            except ValueError: cap=0
+            used=db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]
+            if used+2>cap: return {'error':'Need two remaining daily requests','used':used,'cap':cap},429
+            if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free<64*1024*1024: return {'error':'Storage safety threshold'},507
+            db.execute('INSERT INTO probe_swap_once VALUES (1)')
+            db.executemany('INSERT INTO usage VALUES (?,?)',[(time.time(),'enhanced_transactions')]*2)
+        out={'wallet':addr,'reserved_requests':2,'requests_attempted':0,'diagnostic_only':True,'cache_unchanged':True}
+        for label in ('unfiltered','swap'):
+            params={'api-key':key,'limit':100}
+            if label=='swap': params['type']='SWAP'
+            out['requests_attempted']+=1
+            try:
+                r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions',params=params,timeout=(5,20),allow_redirects=False)
+                d={'http':r.status_code}; out[label]=d
+                if r.status_code!=200: break
+                batch=r.json()
+                if not isinstance(batch,list): d['error']='Invalid response'; break
+                rows=[t for t in batch if isinstance(t,dict)]
+                types={}; times=[]
+                for t in rows:
+                    typ=str(t.get('type','UNKNOWN')); types[typ]=types.get(typ,0)+1
+                    if isinstance(t.get('timestamp'),(int,float)): times.append(t['timestamp'])
+                d.update(count=len(rows),types=types,swap_count=types.get('SWAP',0),span_seconds=max(times)-min(times) if times else None,oldest=min(times) if times else None,newest=max(times) if times else None)
+            except (requests.RequestException,ValueError,TypeError): out[label]={'error':'Request or response error'}; break
+        return out
+
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
 if __name__ == '__main__':
