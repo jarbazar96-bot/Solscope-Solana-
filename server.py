@@ -685,15 +685,17 @@ def auto_cycle64():
         reports.append('dEdge screened')
     except Exception as e: reports.append('dEdge failed: '+(str(e)[:160] if isinstance(e,ValueError) else type(e).__name__))
     if auto_state64()[0]:
-        try:
-            r=scraper.get('https://gmgn.ai/defi/quotation/v1/rank/sol/wallets/7d?orderby=winrate&direction=desc&limit=200',timeout=15,headers=HEADERS,allow_redirects=False)
-            r.raise_for_status(); d=r.json(); rank=(d.get('data') or {}).get('rank',d.get('rank'))
-            if not isinstance(rank,list): raise ValueError('rank missing')
-            for w in rank:
-                a=w.get('wallet_address') or w.get('address')
-                if isinstance(a,str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): rows.append((a,'gmgn',w))
-            reports.append('GMGN rank collected; metrics screened after Dev')
-        except Exception as e: reports.append('GMGN failed: '+(str(e)[:100] if isinstance(e,ValueError) else type(e).__name__))
+        for period, order in [('7d','winrate'),('30d','winrate'),('7d','pnl')]:
+            if not auto_state64()[0]: break
+            try:
+                r=scraper.get(f'https://gmgn.ai/defi/quotation/v1/rank/sol/wallets/{period}?orderby={order}&direction=desc&limit=200',timeout=15,headers=HEADERS,allow_redirects=False)
+                r.raise_for_status(); d=r.json(); rank=(d.get('data') or {}).get('rank',d.get('rank'))
+                if not isinstance(rank,list): raise ValueError('rank missing')
+                for w in rank:
+                    a=w.get('wallet_address') or w.get('address')
+                    if isinstance(a,str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): rows.append((a,'gmgn',w if period=='7d' else {}))
+                reports.append(f'GMGN {period}/{order}: {len(rank)}')
+            except Exception as e: reports.append('GMGN failed: '+(str(e)[:100] if isinstance(e,ValueError) else type(e).__name__))
     with contextlib.closing(auto_db64()) as db, db:
         if not db.execute('SELECT enabled FROM auto64_state WHERE id=1').fetchone()[0]: return 'Stopped',0,0
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
@@ -702,7 +704,7 @@ def auto_cycle64():
             exists=db.execute('SELECT source FROM auto64_queue WHERE address=?',(a,)).fetchone()
             if exists:
                 duplicates+=1
-                if s=='dedge' or exists[0]!='dedge':
+                if w and (s=='dedge' or exists[0]!='dedge'):
                     db.execute('UPDATE auto64_queue SET source=?,seen=?,payload=? WHERE address=?',(s,time.time(),json.dumps(w),a))
                 continue
             if count>=10000: continue
@@ -791,15 +793,24 @@ def cross68(payload):
 def auto_cross68():
     if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1048576: return
     with contextlib.closing(auto_db64()) as db:
-        rows=db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto68_cross c ON q.address=c.address WHERE r.status='clear' AND r.checked>=? AND (c.checked IS NULL OR c.checked<?) ORDER BY COALESCE(c.checked,0),q.address",(time.time()-86400,time.time()-3600)).fetchall()
+        rows=db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto68_cross c ON q.address=c.address WHERE r.status='clear' AND r.checked>=? AND (c.checked IS NULL OR c.checked<?) ORDER BY COALESCE(c.checked,0),q.address",(time.time()-86400,time.time()-900)).fetchall()
     for addr,source,payload in rows:
         try:
             if screen66(source,json.loads(payload))[0]!='prequalified': continue
         except (ValueError,TypeError,AttributeError): continue
-        try:
-            r=scraper.get(f'https://gmgn.ai/defi/quotation/v1/smartmoney/sol/walletNew/{addr}?period=7d',timeout=10,headers=HEADERS,allow_redirects=False)
-            r.raise_for_status(); status,reason=cross68(r.json())
-        except Exception: status,reason='missing','GMGN request failed'
+        status,reason='missing','No verified GMGN 7d win rate'
+        attempts=[]; rates=[]
+        for label,url in [('stat',f'https://gmgn.ai/api/v1/wallet_stat/sol/{addr}/7d'),('profit',f'https://gmgn.ai/pf/api/v1/wallet/sol/{addr}/profit_stat/7d'),('legacy',f'https://gmgn.ai/defi/quotation/v1/wallet_stat/sol/{addr}?period=7d')]:
+            try:
+                r=scraper.get(url,timeout=10,headers=HEADERS,allow_redirects=False)
+                r.raise_for_status(); j=r.json(); d=j.get('data')
+                if isinstance(d,dict) and (d.get('wallet_address') or d.get('address') or addr)!=addr: raise ValueError('address mismatch')
+                st,why=cross68(j); attempts.append(label+': '+why)
+                if st!='missing': rates.append((st,why))
+                if st=='rejected': break
+            except Exception as e: attempts.append(label+': '+type(e).__name__+(' '+str(e.response.status_code) if getattr(e,'response',None) is not None else ''))
+        if rates: status,reason=rates[-1]
+        reason=('; '.join(attempts))[:500]
         with contextlib.closing(auto_db64()) as db, db:
             db.execute('INSERT OR REPLACE INTO auto68_cross VALUES (?,?,?,?)',(addr,time.time(),status,reason))
         break
@@ -828,7 +839,10 @@ def auto_api64():
                 elif cross[0]!='clear': status='cross_rejected' if cross[0]=='rejected' else 'cross_missing'
             screening[status]+=1
             if status=='prequalified' and len(shortlist)<100: shortlist.append({'address':address,'source':source})
-    return {'version':'V64H','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+    with contextlib.closing(auto_db64()) as db:
+        cross_detail=db.execute('SELECT status,reason FROM auto68_cross ORDER BY checked DESC LIMIT 1').fetchone()
+    if cross_detail: report += '; GMGN check: '+cross_detail[0]+' — '+cross_detail[1]
+    return {'version':'V64I','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
