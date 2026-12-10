@@ -284,7 +284,7 @@ def helius_analyze():
                 checkpoint=db.execute('SELECT at,pages,cursor,txs FROM checkpoints WHERE addr=?',(addr,)).fetchone()
             if checkpoint and now-checkpoint[0]<86400:
                 start=checkpoint[1]; before=checkpoint[2]; txs=json.loads(checkpoint[3]); seen={t.get('signature') for t in txs}
-            for page in range(start,50):
+            for page in range(start, min(50,start+5) if request.args.get("auto_n")=="1" else 50):
                 params={'api-key':key,'limit':100}
                 if before: params['before']=before
                 with analysis_db() as db:
@@ -292,6 +292,10 @@ def helius_analyze():
                     try: cap=int(os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'))
                     except ValueError: cap=0
                     used=db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]
+                    if request.args.get('auto_n')=='1':
+                        try: cost=int(os.environ.get('SOLSCOPE_HELIUS_CREDIT_UPPER_BOUND','0'))
+                        except ValueError: cost=0
+                        if cost<=0 or cap*cost>10000: return {'error':'Automatic credit budget unverified'},429
                     if cap<=0 or used>=cap:
                         return {'error':'V64: daily enhanced request budget reached or not configured','saved_pages':page},429
                     if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1024*1024:
@@ -324,7 +328,7 @@ def helius_analyze():
                 cursor=batch[-1].get('signature')
                 if not cursor or cursor==before: break
                 before=cursor
-                if page<49:
+                if page<49 and request.args.get("auto_n")!="1":
                     with analysis_db() as db:
                         db.execute('INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?,?)',(addr,time.time(),page+1,before,json.dumps(txs)))
                 time.sleep(0.35)
@@ -344,6 +348,7 @@ def helius_analyze():
         except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError) as exc:
             return {'error':'Helius data processing: '+type(exc).__name__, 'saved_pages':locals().get('page',0)},502
         result['analyzed_at']=time.time()
+        if request.args.get('auto_n')=='1': return {**result,**dev}
         with analysis_db() as db:
             db.execute('INSERT OR REPLACE INTO analyses VALUES (?,?,?)',(addr,result['analyzed_at'],json.dumps(result)))
             db.execute('INSERT OR REPLACE INTO raw_samples VALUES (?,?,?)',(addr,result['analyzed_at'],json.dumps(txs)))
@@ -861,23 +866,35 @@ def auto_cross68():
             if merged: db.execute('INSERT OR REPLACE INTO auto71_metrics VALUES (?,?,?)',(addr,time.time(),json.dumps(merged)))
         break
 
+def eligible_n(source, payload, cross):
+    if cross == 'rejected': return False
+    status, reason = screen66(source, payload)
+    if status == 'prequalified': return True
+    return status == 'missing' and set(reason.split(', ')) <= {'win rate', 'holding'}
+
 def auto_helius70():
-    # Explicit opt-in; existing global request budget remains authoritative.
+    # No automatic network calls until explicitly configured, with a separate
+    # verified per-request credit upper bound and daily request limit.
     if os.environ.get('SOLSCOPE_AUTO_HELIUS','0') != '1': return
-    try: cap=int(os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'))
+    try:
+        cap=int(os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'))
+        cost=int(os.environ.get('SOLSCOPE_HELIUS_CREDIT_UPPER_BOUND','0'))
     except ValueError: return
-    if cap<=0 or shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 80*1048576: return
-    with contextlib.closing(analysis_db()) as db:
-        if db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]>=cap: return
-    with contextlib.closing(auto_db64()) as db:
+    if cap<=0 or cost<=0 or cap*cost>10000 or shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 80*1048576: return
+    with contextlib.closing(auto_db64()) as db, db:
         db.execute('CREATE TABLE IF NOT EXISTS auto70_sample (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
-        db.commit()
-        rows=db.execute("SELECT q.address,q.source,q.payload,c.status FROM auto64_queue q JOIN auto65_review r ON q.address=r.address JOIN auto71_cross c ON q.address=c.address LEFT JOIN auto70_sample h ON q.address=h.address WHERE r.status='clear' AND r.checked>=? AND c.status IN ('missing','clear') AND (h.checked IS NULL OR h.checked<?) ORDER BY COALESCE(h.checked,0),q.address",(time.time()-86400,time.time()-86400)).fetchall()
-        for addr,source,payload,cross in rows:
-            if screen66(source,json.loads(payload))[0]=='prequalified': break
+        rows=db.execute("SELECT q.address,q.source,q.payload,COALESCE(c.status,'missing'),m.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto71_cross c ON q.address=c.address LEFT JOIN auto71_metrics m ON q.address=m.address AND m.checked>=? LEFT JOIN auto70_sample h ON q.address=h.address WHERE r.status='clear' AND r.checked>=? AND h.address IS NULL ORDER BY q.address",(time.time()-3600,time.time()-86400)).fetchall()
+        for addr,source,payload,cross,extra in rows:
+            try:
+                w=json.loads(payload)
+                if extra and source!='dedge': w.update({k:v for k,v in json.loads(extra).items() if v is not None})
+                if not eligible_n(source,w,cross): continue
+            except (ValueError,TypeError,AttributeError): continue
+            break
         else: return
-    if not auto_state64()[0]: return
-    with app.test_request_context('/api/helius/analyze',query_string={'addr':addr,'strict60':'1'}):
+        if not auto_state64()[0]: return
+        db.execute('INSERT OR IGNORE INTO auto70_sample VALUES (?,?,?,?)',(addr,time.time(),'missing','Attempt reserved; no automatic retry'))
+    with app.test_request_context('/api/helius/analyze',query_string={'addr':addr,'strict60':'1','auto_n':'1'}):
         result=helius_analyze()
     if isinstance(result,tuple): result=result[0]
     status,reason=sample70(result)
@@ -936,7 +953,53 @@ def auto_api64():
     with contextlib.closing(auto_db64()) as db:
         db.execute('CREATE TABLE IF NOT EXISTS auto70_sample (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
         samples=dict(db.execute('SELECT status,COUNT(*) FROM auto70_sample GROUP BY status').fetchall())
-    return {'helius_samples':samples,'helius_auto':os.environ.get('SOLSCOPE_AUTO_HELIUS','0')=='1','version':'V64M','metric_reasons':reasons,'screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':used}
+    return {'helius_samples':samples,'helius_auto':os.environ.get('SOLSCOPE_AUTO_HELIUS','0')=='1','version':'V64N','metric_reasons':reasons,'screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':used}
+
+@app.route('/api/helius/probe5', methods=['GET','POST'])
+def helius_probe5():
+    addr='2vxDwiGmTnHqBFXX4KQEZEPLyKYpGDnEuZDfx9tpdpmC'
+    if request.method=='GET':
+        return Response('<meta name="viewport" content="width=device-width,initial-scale=1"><h3>One-wallet Helius test (max 5 requests, once)</h3><form method="post"><input type="password" name="token" placeholder="Storage token" required><button>Run test</button></form>',mimetype='text/html',headers={'Cache-Control':'no-store'})
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.form.get('token',''),secret): return {'error':'Storage token required'},403
+    key=parse_qs(urlsplit(os.environ.get('HELIUS_RPC_URL','')).query).get('api-key',[''])[0]
+    if not key: return {'error':'Helius key missing'},503
+    with _analysis_lock:
+        txs=[]; seen=set(); before=None; attempts=0; stop='five-page limit'
+        for i in range(5):
+            with analysis_db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('CREATE TABLE IF NOT EXISTS probe5_usage (id INTEGER PRIMARY KEY, attempts INTEGER)')
+                row=db.execute('SELECT attempts FROM probe5_usage WHERE id=1').fetchone()
+                if i==0 and row: return {'error':'Test already started; no repeat requests','previous_attempts':row[0]},409
+                try: cap=int(os.environ.get('SOLScope_HELIUS_DAILY_REQUESTS','0'))
+                except ValueError: cap=0
+                used=db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]
+                if used>=cap: stop='daily budget reached or not configured'; break
+                if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free<64*1024*1024: stop='storage safety threshold'; break
+                db.execute('INSERT OR REPLACE INTO probe5_usage VALUES (1,?)',(i+1,))
+                db.execute('INSERT INTO usage VALUES (?,?)',(time.time(),'enhanced_transactions'))
+            attempts+=1
+            params={'api-key':key,'limit':100}
+            if before: params['before']=before
+            try:
+                r=requests.get(f'https://api.helius.xyz/v0/addresses/{addr}/transactions',params=params,timeout=(5,20),allow_redirects=False)
+                if r.status_code!=200: stop=f'HTTP {r.status_code}'; break
+                batch=r.json()
+                if not isinstance(batch,list): stop='invalid response'; break
+                for t in batch[:100]:
+                    if isinstance(t,dict) and t.get('signature') and t['signature'] not in seen:
+                        seen.add(t['signature']); txs.append(t)
+                if len(batch)<100: stop='end of history'; break
+                cursor=batch[-1].get('signature')
+                if not cursor or cursor==before: stop='invalid cursor'; break
+                before=cursor
+            except (requests.RequestException,ValueError,TypeError,AttributeError): stop='request or response error'; break
+        result={'wallet':addr,'requests_attempted':attempts,'transactions':len(txs),'stop':stop,'diagnostic_only':True,'cache_unchanged':True}
+        if txs:
+            a=analyze_sample(addr,txs)
+            result.update({k:a.get(k) for k in ('analysis_status','profit_status','profit_win_rate','profit_tokens','profit_coverage_pct','match_coverage_pct','avg_hold_seconds','median_hold_seconds','min_full_match_hold_seconds','oldest_timestamp','newest_timestamp','profit_exclusion_reasons','unmatched_sells')})
+        return result
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
