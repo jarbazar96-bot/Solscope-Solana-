@@ -1148,6 +1148,148 @@ def audit_r():
             except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
     return {'version':'V64R','read_only':True,'helius_requests':0,'summary':dict(summary),'quotes':quotes,'exclusion_mint_counts':reasons,'sample_errors':errors,'warning':'Counts overlap across quotes and reasons; matched sales are not verified full-history profit. No qualification changes.'}
 
+def profit_sample_quote_s(addr, txs, quote=None):
+    # Conservative SOL-only FIFO accounting; exclude ambiguous mints entirely.
+    sol='So11111111111111111111111111111111111111112'
+    stable={'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
+    lots=defaultdict(deque); totals=defaultdict(lambda:[Decimal(0),Decimal(0)])
+    bad=set(); reasons=defaultdict(set); sold=set(); sale_count=defaultdict(int); ambiguous_swaps=0; fallback_swaps=0
+    def unknown_inventory(m,n):
+        if n>0: lots[m].append([n,None])
+        else:
+            remaining=-n
+            while remaining>0 and lots[m]:
+                lot=lots[m][0]; used=min(remaining,lot[0]); remaining-=used; lot[0]-=used
+                if not lot[0]: lots[m].popleft()
+    valid=[t for t in txs if isinstance(t,dict) and isinstance(t.get('timestamp'),(int,float)) and not t.get('transactionError')]
+    for t in sorted(reversed(valid),key=lambda t:t['timestamp']):
+        event=(t.get('events') or {}).get('swap') or {}; d=defaultdict(Decimal)
+        for a in t.get('accountData') or []:
+            for v in a.get('tokenBalanceChanges') or []:
+                if v.get('userAccount')==addr and v.get('mint'):
+                    r=v.get('rawTokenAmount') or {}; d[v['mint']]+=Decimal(r['tokenAmount']).scaleb(-int(r['decimals']))
+        # Transfer fallback only for detecting unsupported inventory changes.
+        tr=defaultdict(Decimal)
+        for v in t.get('tokenTransfers') or []:
+            if not v.get('mint') or v.get('tokenAmount') is None: continue
+            n=Decimal(str(v['tokenAmount']))
+            if v.get('toUserAccount')==addr: tr[v['mint']]+=n
+            if v.get('fromUserAccount')==addr: tr[v['mint']]-=n
+        for m,n in tr.items():
+            if m not in d: d[m]=n
+        assets={m:n for m,n in d.items() if n and m!=sol and m not in stable}
+        if not assets:
+            if t.get('type')=='SWAP' or event: ambiguous_swaps+=1
+            continue
+        for m,n in assets.items():
+            if n<0 and (event or t.get('type')=='SWAP'): sold.add(m)
+        # Require explicit swap event and exactly one non-quote asset.
+        q=Decimal(0); legs=[]
+        for field,sign in [('nativeInput',-1),('nativeOutput',1)]:
+            v=event.get(field) or {}
+            if quote is None and v.get('account')==addr and v.get('amount') is not None: legs.append(sign*Decimal(str(v['amount']))/Decimal(10**9))
+        for field,sign in [('tokenInputs',-1),('tokenOutputs',1)]:
+            for v in event.get(field) or []:
+                if v.get('userAccount')==addr and v.get('mint')==(quote or sol):
+                    r=v.get('rawTokenAmount') or {}; legs.append(sign*Decimal(r['tokenAmount']).scaleb(-int(r['decimals'])))
+        if len(legs)==1: q=legs[0]
+        if quote is not None and event and len(assets)==1 and t.get('source') in ('JUPITER','RAYDIUM') and d.get(quote) and d.get(quote)==tr.get(quote) and not d.get(sol) and not any((event.get(f) or {}).get('account')==addr and (event.get(f) or {}).get('amount') not in (None,0,'0') for f in ('nativeInput','nativeOutput')):
+            q=d[quote]
+        fallback=False
+        # Diagnostic-only stablecoin fallback: both wallet balance and transfer legs agree.
+        if quote is not None and t.get('type')=='SWAP' and t.get('source') in ('JUPITER','RAYDIUM') and len(assets)==1 and not d.get(sol) and not any(d.get(x) for x in stable if x!=quote):
+            m0,n0=next(iter(assets.items()))
+            actual=defaultdict(Decimal)
+            for a in t.get('accountData') or []:
+                for v in a.get('tokenBalanceChanges') or []:
+                    if v.get('userAccount')==addr and v.get('mint') in (m0,quote):
+                        r=v['rawTokenAmount']; actual[v['mint']]+=Decimal(r['tokenAmount']).scaleb(-int(r['decimals']))
+            q0=actual[quote]
+            native_event=any((event.get(f) or {}).get('account')==addr and (event.get(f) or {}).get('amount') not in (None,0,'0') for f in ('nativeInput','nativeOutput'))
+            if not native_event and actual[m0]==n0==tr.get(m0) and q0 and q0==tr.get(quote) and q0*n0<0:
+                q=q0; fallback=True; fallback_swaps+=1
+        if quote is None and not event and t.get('type')=='SWAP' and len(assets)==1 and not any(d.get(x) for x in stable):
+            m0,n0=next(iter(assets.items()))
+            # Require independently reported wallet token balance change and matching transfer.
+            balance_qty=sum((Decimal(v['rawTokenAmount']['tokenAmount']).scaleb(-int(v['rawTokenAmount']['decimals'])) for a in t.get('accountData') or [] for v in a.get('tokenBalanceChanges') or [] if v.get('userAccount')==addr and v.get('mint')==m0),Decimal(0))
+            # Only unambiguous wrapped SOL transfers; native SOL may include rent/tips.
+            q0=d.get(sol,Decimal(0))
+            # Pump AMM wrapped account can close in the same transaction.
+            if t.get('source')=='PUMP_AMM' and not q0:
+                q0=tr.get(sol,Decimal(0))
+            if balance_qty==n0==tr.get(m0) and q0 and q0==tr.get(sol) and q0*n0<0 and (t.get('source')=='PUMP_AMM' or not any(addr in (v.get('fromUserAccount'),v.get('toUserAccount')) for v in t.get('nativeTransfers') or [])):
+                q=q0; fallback=True; fallback_swaps+=1
+        if quote is None and not event and not fallback and t.get('type')=='SWAP' and len(assets)==1 and not d.get(sol) and not any(d.get(x) for x in stable):
+            m0,n0=next(iter(assets.items()))
+            balance_qty=sum((Decimal(v['rawTokenAmount']['tokenAmount']).scaleb(-int(v['rawTokenAmount']['decimals'])) for a in t.get('accountData') or [] for v in a.get('tokenBalanceChanges') or [] if v.get('userAccount')==addr and v.get('mint')==m0),Decimal(0))
+            native_legs=[]
+            for v in t.get('nativeTransfers') or []:
+                if v.get('fromUserAccount')==addr and v.get('toUserAccount')!=addr: native_legs.append(-Decimal(str(v.get('amount') or 0)))
+                elif v.get('toUserAccount')==addr and v.get('fromUserAccount')!=addr: native_legs.append(Decimal(str(v.get('amount') or 0)))
+            native_changes=[Decimal(str(a['nativeBalanceChange'])) for a in t.get('accountData') or [] if a.get('account')==addr and a.get('nativeBalanceChange') is not None]
+            fee0=Decimal(str(t.get('fee') or 0)) if t.get('feePayer')==addr else Decimal(0)
+            if balance_qty==n0==tr.get(m0) and len(native_legs)==1 and len(native_changes)==1 and native_changes[0]==native_legs[0]-fee0 and native_legs[0]*n0<0:
+                q=native_legs[0]/Decimal(10**9); fallback=True; fallback_swaps+=1
+        if (not event and not fallback) or len(assets)!=1 or not q or (any(d.get(m) for m in stable) if quote is None else (d.get(sol) or any(d.get(m) for m in stable if m!=quote) or d.get(quote)!=q)):
+            bad.update(assets)
+            reason = ('missing_swap_event' if t.get('type')=='SWAP' else 'non_swap_inventory_change') if not event else 'multiple_assets' if len(assets)!=1 else 'missing_or_multiple_sol_legs' if not q else 'stablecoin_leg'
+            for m in assets:
+                reasons[reason].add(m)
+                if t.get('type')=='TRANSFER' and not event: reasons['direct_inventory_transfer'].add(m)
+            # Keep inventory chronology even when cost or proceeds are unknown.
+            for m,n in assets.items():
+                if n>0: lots[m].append([n,None])
+                else:
+                    remaining=-n
+                    while remaining>0 and lots[m]:
+                        lot=lots[m][0]; used=min(remaining,lot[0]); remaining-=used; lot[0]-=used
+                        if not lot[0]: lots[m].popleft()
+            continue
+        m,n=next(iter(assets.items()))
+        # Require matching explicit token leg, not merely a transfer in the same transaction.
+        field='tokenOutputs' if n>0 else 'tokenInputs'; event_qty=Decimal(0)
+        for v in event.get(field) or []:
+            if v.get('userAccount')==addr and v.get('mint')==m:
+                r=v.get('rawTokenAmount') or {}; event_qty+=Decimal(r['tokenAmount']).scaleb(-int(r['decimals']))
+        if n*q>=0 or (not fallback and event_qty!=abs(n)): bad.add(m); reasons['token_leg_mismatch'].add(m); unknown_inventory(m,n); continue
+        if t.get('feePayer')==addr and t.get('fee') is None: bad.add(m); reasons['missing_fee'].add(m); unknown_inventory(m,n); continue
+        fee=Decimal(str(t.get('fee') or 0))/Decimal(10**9) if quote is None and t.get('feePayer')==addr else Decimal(0)
+        if n>0: lots[m].append([n,(-q+fee)/n]); continue
+        remaining=-n; cost=Decimal(0); unknown_cost=False
+        while remaining>0 and lots[m]:
+            lot=lots[m][0]; used=min(remaining,lot[0]); remaining-=used; lot[0]-=used; 
+            if lot[1] is None: unknown_cost=True
+            else: cost+=used*lot[1]
+            if not lot[0]: lots[m].popleft()
+        if remaining or unknown_cost or cost<=0: bad.add(m); reasons['missing_purchase_cost'].add(m); continue
+        totals[m][0]+=cost; totals[m][1]+=q-fee; sale_count[m]+=1
+    rows=[(c,r) for m,(c,r) in totals.items() if m not in bad and c>0]
+    count=len(rows); cost=sum((c for c,r in rows),Decimal(0)); pnl=sum((r-c for c,r in rows),Decimal(0)); wins=sum(r>c for c,r in rows); losses=sum(r<c for c,r in rows)
+    return {'diagnostic_matched_sales':sum(sale_count.values()),'diagnostic_excluded_matched_sales':sum(sale_count[m] for m in bad),'profit_fallback_swaps':fallback_swaps,'profit_scope':'explicit SOL swaps or corroborated native/wrapped SOL swaps (estimated fallback); FIFO realized portions; network fee only; sample not lifetime', 'profit_status':'partial' if bad or ambiguous_swaps or fallback_swaps or len(sold)!=count else ('sample_only' if count else 'insufficient'), 'profit_tokens':count,'profit_exclusion_reasons':{k:len(v) for k,v in reasons.items()},'profit_mint_audit':[{'mint':m,'sold':m in sold,'reasons':sorted(k for k,v in reasons.items() if m in v),'matched_sales':sale_count[m]} for m in sorted(bad)],'profit_excluded_sold_tokens':len(bad & sold),'profit_excluded_tokens':len(bad),'profit_ambiguous_swaps':ambiguous_swaps,'profit_coverage_pct':100*count/len(sold) if sold else None,'profit_win_rate':100*wins/count if count else None,'profit_pnl_sol':float(pnl) if count else None,'profit_roi_pct':float(100*pnl/cost) if cost else None,'profit_winning_tokens':wins if count else None,'profit_loss_pct':100*losses/count if count else None,'profit_deep_loss_pct':100*sum(r<c/2 for c,r in rows)/count if count else None}
+
+
+@app.route('/api/helius/compare-s',methods=['GET','POST'])
+def compare_s():
+    if request.method=='GET':
+        return Response('<meta name="viewport" content="width=device-width,initial-scale=1"><h3>V64S offline FIFO comparison</h3><form method="post"><input type="password" name="token" placeholder="Storage token" required><button>Run comparison</button></form>',mimetype='text/html',headers={'Cache-Control':'no-store'})
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.form.get('token',''),secret): return {'error':'Storage token required'},403
+    from collections import Counter
+    old=Counter(); new=Counter(); wallets=errors=0
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute('PRAGMA query_only=ON')
+        for addr,raw in db.execute('SELECT addr,txs FROM raw_samples'):
+            try:
+                txs=json.loads(raw); a=profit_sample_quote(addr,txs); z=profit_sample_quote_s(addr,txs)
+                wallets+=1
+                for r,c in ((a,old),(z,new)):
+                    c['wallets_with_rate']+=r['profit_win_rate'] is not None
+                    c['profit_tokens']+=r['profit_tokens']
+                    c['excluded_matched_sales']+=sum(m['matched_sales'] for m in r['profit_mint_audit'])
+                    c['missing_purchase_cost']+=r['profit_exclusion_reasons'].get('missing_purchase_cost',0)
+            except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
+    return {'version':'V64S','wallets':wallets,'old':dict(old),'experimental':dict(new),'sample_errors':errors,'read_only':True,'helius_requests':0,'warning':'SOL only; conservative exclusions unchanged; no production qualification changes.'}
+
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
 if __name__ == '__main__':
