@@ -1072,6 +1072,55 @@ def cache_audit_p():
             except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
     return {'helius_requests':0,'read_only':True,'counts':dict(totals),'types':dict(types),'analysis_statuses':dict(statuses),'sample_errors':errors}
 
+def candidate_q(addr,t):
+    # Diagnostic only: corroborated opposite token/quote legs on known DEX.
+    if t.get('type')!='UNKNOWN' or t.get('transactionError') or t.get('source') not in {'JUPITER','RAYDIUM','PUMP_AMM','PUMP_FUN','ORCA','METEORA'}: return False
+    if t.get('feePayer')!=addr: return False
+    b=defaultdict(Decimal); tr=defaultdict(Decimal)
+    for a in t.get('accountData') or []:
+        for v in a.get('tokenBalanceChanges') or []:
+            if v.get('userAccount')==addr and v.get('mint'):
+                r=v['rawTokenAmount']; b[v['mint']]+=Decimal(r['tokenAmount']).scaleb(-int(r['decimals']))
+    for v in t.get('tokenTransfers') or []:
+        if not v.get('mint') or v.get('tokenAmount') is None: continue
+        n=Decimal(str(v['tokenAmount']))
+        if v.get('toUserAccount')==addr: tr[v['mint']]+=n
+        if v.get('fromUserAccount')==addr: tr[v['mint']]-=n
+    b={m:n for m,n in b.items() if n}; tr={m:n for m,n in tr.items() if n}
+    sol='So11111111111111111111111111111111111111112'
+    stable={'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v','Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'}
+    if b!=tr or len(b)!=2 or sol not in b or any(m in stable for m in b): return False
+    if any(addr in (v.get('fromUserAccount'),v.get('toUserAccount')) for v in t.get('nativeTransfers') or []): return False
+    a,q=b.values(); return a*q<0
+
+@app.route('/api/helius/compare-q',methods=['GET','POST'])
+def compare_q():
+    if request.method=='GET':
+        return Response('<meta name="viewport" content="width=device-width,initial-scale=1"><h3>V64Q offline comparison</h3><form method="post"><input type="password" name="token" placeholder="Storage token" required><button>Run comparison</button></form>',mimetype='text/html',headers={'Cache-Control':'no-store'})
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.form.get('token',''),secret): return {'error':'Storage token required'},403
+    from collections import Counter
+    totals=Counter(); old=Counter(); new=Counter(); errors=0
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute('PRAGMA query_only=ON')
+        for addr,raw in db.execute('SELECT addr,txs FROM raw_samples'):
+            try:
+                txs=json.loads(raw); modified=[]; count=0
+                for t in txs:
+                    if isinstance(t,dict) and candidate_q(addr,t):
+                        modified.append(dict(t,type='SWAP')); count+=1
+                    else: modified.append(t)
+                a=analyze_sample(addr,txs); z=analyze_sample(addr,modified) if count else a
+                totals['wallets']+=1; totals['candidate_transactions']+=count; totals['wallets_with_candidates']+=bool(count)
+                for r,c in ((a,old),(z,new)):
+                    c['win_rate_available']+=r.get('profit_win_rate') is not None
+                    c['hold_available']+=r.get('avg_hold_seconds') is not None
+                    c['profit_tokens']+=r.get('profit_tokens',0)
+                    c['matched_sells']+=r.get('matched_sells',0)
+                    c[str(r.get('analysis_status'))]+=1
+            except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
+    return {'version':'V64Q','diagnostic_only':True,'read_only':True,'helius_requests':0,'counts':dict(totals),'old':dict(old),'experimental':dict(new),'sample_errors':errors,'warning':'Candidate swaps are heuristic, not verified; no qualification or production changes.'}
+
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
 if __name__ == '__main__':
