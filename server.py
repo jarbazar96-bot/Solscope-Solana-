@@ -661,6 +661,7 @@ def auto_db64():
             try: db.execute('ALTER TABLE auto64_state ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0')
             except sqlite3.OperationalError as e:
                 if 'duplicate column' not in str(e).lower(): raise
+    db.execute('CREATE TABLE IF NOT EXISTS auto65_review (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
     db.commit()
     return db
 
@@ -689,7 +690,7 @@ def auto_cycle64():
             if not isinstance(rank,list): raise ValueError('rank missing')
             for w in rank:
                 a=w.get('wallet_address') or w.get('address')
-                if isinstance(a,str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): rows.append((a,'gmgn',{}))
+                if isinstance(a,str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): rows.append((a,'gmgn',w))
             reports.append('GMGN rank collected (unfiltered)')
         except Exception as e: reports.append('GMGN failed: '+(str(e)[:100] if isinstance(e,ValueError) else type(e).__name__))
     with contextlib.closing(auto_db64()) as db, db:
@@ -697,12 +698,30 @@ def auto_cycle64():
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
         added=duplicates=0
         for a,s,w in rows:
-            if count>=10000: break
+            exists=db.execute('SELECT source FROM auto64_queue WHERE address=?',(a,)).fetchone()
+            if exists:
+                duplicates+=1
+                if s=='dedge' or exists[0]!='dedge':
+                    db.execute('UPDATE auto64_queue SET source=?,seen=?,payload=? WHERE address=?',(s,time.time(),json.dumps(w),a))
+                continue
+            if count>=10000: continue
             cur=db.execute('INSERT OR IGNORE INTO auto64_queue VALUES (?,?,?,?)',(a,s,time.time(),json.dumps(w)))
             count+=cur.rowcount
             added+=cur.rowcount
             duplicates+=1-cur.rowcount
     return '; '.join(reports)+'; queue '+str(count),added,duplicates
+
+def auto_review65():
+    if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1048576: return
+    with contextlib.closing(auto_db64()) as db:
+        row=db.execute("SELECT q.address FROM auto64_queue q LEFT JOIN auto65_review r ON q.address=r.address WHERE r.checked IS NULL OR r.checked<? ORDER BY COALESCE(r.checked,0),q.address LIMIT 1",(time.time()-86400,)).fetchone()
+    if not row: return
+    addr=row[0]
+    result=check_creator(addr)
+    if result.get('dev_paused'): return
+    status=result.get('dev_status','unknown')
+    with contextlib.closing(auto_db64()) as db, db:
+        db.execute('INSERT OR REPLACE INTO auto65_review VALUES (?,?,?,?)',(addr,time.time(),status,str(result.get('dev_reason',''))[:200]))
 
 def auto_loop64():
     while True:
@@ -717,7 +736,8 @@ def auto_loop64():
                     except Exception as e:
                         app.logger.exception('Discovery cycle failed'); report,added,duplicates='Cycle failed: '+type(e).__name__,0,0
                     with contextlib.closing(auto_db64()) as db, db: db.execute('UPDATE auto64_state SET last=?,report=?,cycles=cycles+1,added=?,duplicates=?,started=0 WHERE id=1',(time.time(),report,added,duplicates))
-        except Exception: app.logger.exception('V64C discovery failed')
+                if enabled: auto_review65()
+        except Exception: app.logger.exception('V64E discovery failed')
         time.sleep(10)
 
 @app.route('/api/v64/auto',methods=['GET','POST'])
@@ -732,7 +752,8 @@ def auto_api64():
         enabled,last,report=db.execute('SELECT enabled,last,report FROM auto64_state WHERE id=1').fetchone()
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
         cycles,added,duplicates,started=db.execute('SELECT cycles,added,duplicates,started FROM auto64_state WHERE id=1').fetchone()
-    return {'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+        review=dict(db.execute('SELECT status,COUNT(*) FROM auto65_review WHERE checked>=? GROUP BY status',(time.time()-86400,)).fetchall())
+    return {'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
