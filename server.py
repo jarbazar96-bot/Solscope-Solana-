@@ -662,8 +662,8 @@ def auto_db64():
             except sqlite3.OperationalError as e:
                 if 'duplicate column' not in str(e).lower(): raise
     db.execute('CREATE TABLE IF NOT EXISTS auto65_review (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
-    db.execute('CREATE TABLE IF NOT EXISTS auto68_cross (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
-    db.execute('CREATE TABLE IF NOT EXISTS auto69_metrics (address TEXT PRIMARY KEY, checked REAL, payload TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS auto71_cross (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS auto71_metrics (address TEXT PRIMARY KEY, checked REAL, payload TEXT)')
     db.commit()
     return db
 
@@ -785,7 +785,7 @@ def screen66(source, w):
     if source=='dedge':
         wr=num('win_rate_percent'); hold=num('hold_p50_s'); profit=num('realized_sol_7d'); trades=num('trades_closed')
     else:
-        wr=num('winrate_7d','winrate'); wr=wr*100 if wr is not None and 0<=wr<=1 else None
+        wr=num('winrate_7d','winrate'); wr=wr*100 if wr is not None and 0<wr<=1 else None
         hold=num('avg_holding_period_7d','avg_holding_peroid'); profit=num('realized_profit_7d','realized_profit')
         b=num('buy_7d'); s=num('sell_7d'); trades=b+s if b is not None and s is not None else None
     checks=[(wr,70,'win rate'),(hold,60,'holding'),(profit,0,'profit'),(trades,30,'trades')]
@@ -827,7 +827,7 @@ def cross68(payload):
 def auto_cross68():
     if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1048576: return
     with contextlib.closing(auto_db64()) as db:
-        rows=db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto68_cross c ON q.address=c.address WHERE r.status='clear' AND r.checked>=? AND (c.checked IS NULL OR c.checked<?) ORDER BY COALESCE(c.checked,0),q.address",(time.time()-86400,time.time()-900)).fetchall()
+        rows=db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address LEFT JOIN auto71_cross c ON q.address=c.address WHERE r.status='clear' AND r.checked>=? AND (c.checked IS NULL OR c.checked<?) ORDER BY COALESCE(c.checked,0),q.address",(time.time()-86400,time.time()-900)).fetchall()
     for addr,source,payload in rows:
         try:
             if screen66(source,json.loads(payload))[0]=='rejected': continue
@@ -843,7 +843,8 @@ def auto_cross68():
                 st,why=cross68(j)
                 if j.get('code')==0 and isinstance(d,dict):
                     for key in ('winrate_7d','winrate','avg_holding_period_7d','avg_holding_peroid','realized_profit_7d','realized_profit','buy_7d','sell_7d','realized_profit_30d','last_active_timestamp'):
-                        if d.get(key) is not None and (key not in merged or merged[key]==0): merged[key]=d[key]
+                        if key in ('winrate','avg_holding_peroid','realized_profit'): continue
+                        if d.get(key) is not None and d.get(key) not in (0,'0','0.0','') and (key not in merged or merged[key]==0): merged[key]=d[key]
                 attempts.append(label+' HTTP '+str(r.status_code)+': '+why)
                 if st!='missing': rates.append((st,why))
                 # Check all available endpoints; do not stop at an ambiguous response.
@@ -856,8 +857,8 @@ def auto_cross68():
             status,reason=next((x for x in rates if x[0]=='rejected'),rates[-1])
         reason=('; '.join(attempts))[:500]
         with contextlib.closing(auto_db64()) as db, db:
-            db.execute('INSERT OR REPLACE INTO auto68_cross VALUES (?,?,?,?)',(addr,time.time(),status,reason))
-            if merged: db.execute('INSERT OR REPLACE INTO auto69_metrics VALUES (?,?,?)',(addr,time.time(),json.dumps(merged)))
+            db.execute('INSERT OR REPLACE INTO auto71_cross VALUES (?,?,?,?)',(addr,time.time(),status,reason))
+            if merged: db.execute('INSERT OR REPLACE INTO auto71_metrics VALUES (?,?,?)',(addr,time.time(),json.dumps(merged)))
         break
 
 def auto_helius70():
@@ -871,7 +872,7 @@ def auto_helius70():
     with contextlib.closing(auto_db64()) as db:
         db.execute('CREATE TABLE IF NOT EXISTS auto70_sample (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
         db.commit()
-        rows=db.execute("SELECT q.address,q.source,q.payload,c.status FROM auto64_queue q JOIN auto65_review r ON q.address=r.address JOIN auto68_cross c ON q.address=c.address LEFT JOIN auto70_sample h ON q.address=h.address WHERE r.status='clear' AND r.checked>=? AND c.status IN ('missing','clear') AND (h.checked IS NULL OR h.checked<?) ORDER BY COALESCE(h.checked,0),q.address",(time.time()-86400,time.time()-86400)).fetchall()
+        rows=db.execute("SELECT q.address,q.source,q.payload,c.status FROM auto64_queue q JOIN auto65_review r ON q.address=r.address JOIN auto71_cross c ON q.address=c.address LEFT JOIN auto70_sample h ON q.address=h.address WHERE r.status='clear' AND r.checked>=? AND c.status IN ('missing','clear') AND (h.checked IS NULL OR h.checked<?) ORDER BY COALESCE(h.checked,0),q.address",(time.time()-86400,time.time()-86400)).fetchall()
         for addr,source,payload,cross in rows:
             if screen66(source,json.loads(payload))[0]=='prequalified': break
         else: return
@@ -908,29 +909,34 @@ def auto_api64():
         review=dict(db.execute('SELECT status,COUNT(*) FROM auto65_review WHERE checked>=? GROUP BY status',(time.time()-86400,)).fetchall())
         screening={'rejected':0,'missing':0,'prequalified':0,'cross_pending':0,'cross_rejected':0,'cross_missing':0}
         shortlist=[]
+        reasons={}
         for address,source,payload in db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address WHERE r.status='clear' AND r.checked>=?",(time.time()-86400,)):
             try: status,reason=screen66(source,json.loads(payload))
             except (ValueError,TypeError,AttributeError): status,reason='missing','Invalid payload'
             if status=='missing' and source!='dedge':
-                extra=db.execute('SELECT payload FROM auto69_metrics WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
+                extra=db.execute('SELECT payload FROM auto71_metrics WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
                 if extra:
                     combined=json.loads(payload); combined.update(json.loads(extra[0])); status,reason=screen66('gmgn',combined)
             if status=='prequalified':
-                cross=db.execute('SELECT status,reason FROM auto68_cross WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
+                cross=db.execute('SELECT status,reason FROM auto71_cross WHERE address=? AND checked>=?',(address,time.time()-3600)).fetchone()
                 if not cross: status='cross_pending'
                 elif cross[0]!='clear': status='cross_rejected' if cross[0]=='rejected' else 'cross_missing'
-                elif source=='snapshot' and status!='prequalified': status='missing' # fresh trading metrics still required
+                else: reason=cross[1]
+                if status=='cross_pending': reason='Awaiting GMGN verification'
+                elif status in ('cross_missing','cross_rejected'): reason=cross[1]
+            if status in ('rejected','missing'):
+                for item in reason.split(', '): reasons[item]=reasons.get(item,0)+1
             screening[status]+=1
             if status=='prequalified' and len(shortlist)<100: shortlist.append({'address':address,'source':source})
     with contextlib.closing(auto_db64()) as db:
-        cross_detail=db.execute('SELECT status,reason FROM auto68_cross ORDER BY checked DESC LIMIT 1').fetchone()
+        cross_detail=db.execute('SELECT status,reason FROM auto71_cross ORDER BY checked DESC LIMIT 1').fetchone()
     if cross_detail: report += '; GMGN check: '+cross_detail[0]+' — '+cross_detail[1]
     with contextlib.closing(analysis_db()) as db:
         used=db.execute('SELECT COUNT(*) FROM usage WHERE at>?',(time.time()-86400,)).fetchone()[0]
     with contextlib.closing(auto_db64()) as db:
         db.execute('CREATE TABLE IF NOT EXISTS auto70_sample (address TEXT PRIMARY KEY, checked REAL, status TEXT, reason TEXT)')
         samples=dict(db.execute('SELECT status,COUNT(*) FROM auto70_sample GROUP BY status').fetchall())
-    return {'helius_samples':samples,'helius_auto':os.environ.get('SOLSCOPE_AUTO_HELIUS','0')=='1','version':'V64L','screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':used}
+    return {'helius_samples':samples,'helius_auto':os.environ.get('SOLSCOPE_AUTO_HELIUS','0')=='1','version':'V64M','metric_reasons':reasons,'screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':used}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
