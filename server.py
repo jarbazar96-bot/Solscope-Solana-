@@ -1042,6 +1042,36 @@ def helius_probe_swap():
             except (requests.RequestException,ValueError,TypeError): out[label]={'error':'Request or response error'}; break
         return out
 
+@app.route('/api/helius/cache-audit', methods=['GET','POST'])
+def cache_audit_p():
+    if request.method=='GET':
+        return Response('<meta name="viewport" content="width=device-width,initial-scale=1"><h3>Offline cache audit (0 Helius requests)</h3><form method="post"><input type="password" name="token" placeholder="Storage token" required><button>Run audit</button></form>',mimetype='text/html',headers={'Cache-Control':'no-store'})
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.form.get('token',''),secret): return {'error':'Storage token required'},403
+    from collections import Counter
+    totals=Counter(); types=Counter(); statuses=Counter(); errors=0
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute('PRAGMA query_only=ON')
+        for addr,raw in db.execute('SELECT addr,txs FROM raw_samples'):
+            totals['wallets']+=1
+            try:
+                txs=json.loads(raw)
+                for t in txs:
+                    if not isinstance(t,dict): continue
+                    totals['transactions']+=1
+                    types[str(t.get('type') or 'UNKNOWN')]+=1
+                    for field in ('accountData','tokenTransfers','nativeTransfers','instructions'):
+                        if t.get(field): totals[field]+=1
+                    if (t.get('events') or {}).get('swap'): totals['swap_events']+=1
+                    if any(v.get('userAccount')==addr for a in (t.get('accountData') or []) for v in (a.get('tokenBalanceChanges') or [])): totals['wallet_balance_changes']+=1
+                    if any(addr in (v.get('fromUserAccount'),v.get('toUserAccount')) for v in (t.get('tokenTransfers') or [])): totals['wallet_token_transfers']+=1
+                a=analyze_sample(addr,txs)
+                statuses[str(a.get('analysis_status'))]+=1
+                if a.get('profit_win_rate') is not None: totals['wallets_with_win_rate']+=1
+                if a.get('avg_hold_seconds') is not None: totals['wallets_with_hold']+=1
+            except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
+    return {'helius_requests':0,'read_only':True,'counts':dict(totals),'types':dict(types),'analysis_statuses':dict(statuses),'sample_errors':errors}
+
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
 if __name__ == '__main__':
