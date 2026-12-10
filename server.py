@@ -1121,6 +1121,33 @@ def compare_q():
             except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
     return {'version':'V64Q','diagnostic_only':True,'read_only':True,'helius_requests':0,'counts':dict(totals),'old':dict(old),'experimental':dict(new),'sample_errors':errors,'warning':'Candidate swaps are heuristic, not verified; no qualification or production changes.'}
 
+@app.route('/api/helius/audit-r',methods=['GET','POST'])
+def audit_r():
+    if request.method=='GET':
+        return Response('<meta name="viewport" content="width=device-width,initial-scale=1"><h3>V64R offline profit audit</h3><form method="post"><input type="password" name="token" placeholder="Storage token" required><button>Run audit</button></form>',mimetype='text/html',headers={'Cache-Control':'no-store'})
+    secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
+    if not secret or not hmac.compare_digest(request.form.get('token',''),secret): return {'error':'Storage token required'},403
+    from collections import Counter
+    summary=Counter(); reasons={}; quotes={}; errors=0
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute('PRAGMA query_only=ON')
+        for addr,raw in db.execute('SELECT addr,txs FROM raw_samples'):
+            try:
+                txs=json.loads(raw); a=analyze_sample(addr,txs)
+                summary['wallets']+=1
+                summary['insufficient_data']+=a.get('analysis_status')=='insufficient_data'
+                summary['any_quote_rate']+=any(x is not None for x in [a.get('profit_win_rate')]+[q.get('win_rate') for q in a.get('profit_quote_samples',{}).values()])
+                for name,q in [('SOL',{'tokens':a.get('profit_tokens',0),'win_rate':a.get('profit_win_rate'),'exclusions':a.get('profit_exclusion_reasons',{}),'mint_audit':a.get('profit_mint_audit',[])})]+list(a.get('profit_quote_samples',{}).items()):
+                    c=quotes.setdefault(name,Counter()); r=reasons.setdefault(name,Counter())
+                    c['wallets_with_rate']+=q.get('win_rate') is not None
+                    c['included_mints']+=q.get('tokens',0)
+                    for m in q.get('mint_audit',[]):
+                        c['excluded_mints_with_matched_sales']+=bool(m.get('matched_sales'))
+                        c['excluded_matched_sales']+=m.get('matched_sales',0)
+                    r.update(q.get('exclusions',{}))
+            except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError): errors+=1
+    return {'version':'V64R','read_only':True,'helius_requests':0,'summary':dict(summary),'quotes':quotes,'exclusion_mint_counts':reasons,'sample_errors':errors,'warning':'Counts overlap across quotes and reasons; matched sales are not verified full-history profit. No qualification changes.'}
+
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
 if __name__ == '__main__':
