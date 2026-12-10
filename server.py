@@ -691,7 +691,7 @@ def auto_cycle64():
             for w in rank:
                 a=w.get('wallet_address') or w.get('address')
                 if isinstance(a,str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): rows.append((a,'gmgn',w))
-            reports.append('GMGN rank collected (unfiltered)')
+            reports.append('GMGN rank collected; metrics screened after Dev')
         except Exception as e: reports.append('GMGN failed: '+(str(e)[:100] if isinstance(e,ValueError) else type(e).__name__))
     with contextlib.closing(auto_db64()) as db, db:
         if not db.execute('SELECT enabled FROM auto64_state WHERE id=1').fetchone()[0]: return 'Stopped',0,0
@@ -740,6 +740,27 @@ def auto_loop64():
         except Exception: app.logger.exception('V64E discovery failed')
         time.sleep(10)
 
+def screen66(source, w):
+    def num(*keys):
+        for k in keys:
+            v=w.get(k)
+            if v is not None and not isinstance(v,bool):
+                try:
+                    n=float(v)
+                    if __import__('math').isfinite(n): return n
+                except (ValueError,TypeError): pass
+        return None
+    if source=='dedge':
+        wr=num('win_rate_percent'); hold=num('hold_p50_s'); profit=num('realized_sol_7d'); trades=num('trades_closed')
+    else:
+        wr=num('winrate_7d','winrate'); wr=wr*100 if wr is not None and 0<=wr<=1 else None
+        hold=num('avg_holding_period_7d','avg_holding_peroid'); profit=num('realized_profit_7d','realized_profit')
+        b=num('buy_7d'); s=num('sell_7d'); trades=b+s if b is not None and s is not None else None
+    checks=((wr,70,'win rate'),(hold,60,'holding'),(profit,0,'profit'),(trades,20,'trades'))
+    failed=[name for v,m,name in checks if v is not None and (v<m or (name=='profit' and v==0) or (name=='win rate' and v>100))]
+    missing=[name for v,m,name in checks if v is None]
+    return ('rejected',', '.join(failed)) if failed else ('missing',', '.join(missing)) if missing else ('prequalified','Helius verification pending')
+
 @app.route('/api/v64/auto',methods=['GET','POST'])
 def auto_api64():
     secret=os.environ.get('SOLSCOPE_STORAGE_TOKEN','')
@@ -753,7 +774,14 @@ def auto_api64():
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
         cycles,added,duplicates,started=db.execute('SELECT cycles,added,duplicates,started FROM auto64_state WHERE id=1').fetchone()
         review=dict(db.execute('SELECT status,COUNT(*) FROM auto65_review WHERE checked>=? GROUP BY status',(time.time()-86400,)).fetchall())
-    return {'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+        screening={'rejected':0,'missing':0,'prequalified':0}
+        shortlist=[]
+        for address,source,payload in db.execute("SELECT q.address,q.source,q.payload FROM auto64_queue q JOIN auto65_review r ON q.address=r.address WHERE r.status='clear' AND r.checked>=?",(time.time()-86400,)):
+            try: status,reason=screen66(source,json.loads(payload))
+            except (ValueError,TypeError,AttributeError): status,reason='missing','Invalid payload'
+            screening[status]+=1
+            if status=='prequalified' and len(shortlist)<100: shortlist.append({'address':address,'source':source})
+    return {'screening':screening,'shortlist':shortlist,'review':review,'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
