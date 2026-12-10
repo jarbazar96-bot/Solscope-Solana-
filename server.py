@@ -655,6 +655,12 @@ def auto_db64():
     db.execute('CREATE TABLE IF NOT EXISTS auto64_state (id INTEGER PRIMARY KEY, enabled INTEGER, last REAL, report TEXT)')
     db.execute("INSERT OR IGNORE INTO auto64_state VALUES (1,0,0,'Not started')")
     db.execute('CREATE TABLE IF NOT EXISTS auto64_queue (address TEXT PRIMARY KEY, source TEXT, seen REAL, payload TEXT)')
+    cols={r[1] for r in db.execute('PRAGMA table_info(auto64_state)')}
+    for name in ('cycles','added','duplicates','started'):
+        if name not in cols:
+            try: db.execute('ALTER TABLE auto64_state ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0')
+            except sqlite3.OperationalError as e:
+                if 'duplicate column' not in str(e).lower(): raise
     db.commit()
     return db
 
@@ -664,17 +670,18 @@ def auto_state64():
 
 def auto_cycle64():
     if shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free < 64*1048576:
-        return 'Paused: less than 64 MiB free'
+        return 'Paused: less than 64 MiB free',0,0
     rows=[]; reports=[]
     try:
         d=dedge_top_wallets()
+        if isinstance(d,tuple): raise ValueError(d[0].get('error','dEdge unavailable'))
         if not isinstance(d,dict): raise ValueError('dEdge unavailable')
         for w in d['wallets']:
             try:
                 if 70<=float(w['win_rate_percent'])<=100 and float(w['hold_p50_s'])>=60 and float(w['realized_sol_7d'])>0: rows.append((w['wallet_address'],'dedge',w))
             except (ValueError,TypeError,KeyError): pass
         reports.append('dEdge screened')
-    except Exception: reports.append('dEdge failed')
+    except Exception as e: reports.append('dEdge failed: '+(str(e)[:160] if isinstance(e,ValueError) else type(e).__name__))
     if auto_state64()[0]:
         try:
             r=scraper.get('https://gmgn.ai/defi/quotation/v1/rank/sol/wallets/7d?orderby=winrate&direction=desc&limit=200',timeout=15,headers=HEADERS,allow_redirects=False)
@@ -684,15 +691,18 @@ def auto_cycle64():
                 a=w.get('wallet_address') or w.get('address')
                 if isinstance(a,str) and re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',a): rows.append((a,'gmgn',{}))
             reports.append('GMGN rank collected (unfiltered)')
-        except Exception: reports.append('GMGN failed')
+        except Exception as e: reports.append('GMGN failed: '+(str(e)[:100] if isinstance(e,ValueError) else type(e).__name__))
     with contextlib.closing(auto_db64()) as db, db:
-        if not db.execute('SELECT enabled FROM auto64_state WHERE id=1').fetchone()[0]: return 'Stopped'
+        if not db.execute('SELECT enabled FROM auto64_state WHERE id=1').fetchone()[0]: return 'Stopped',0,0
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
+        added=duplicates=0
         for a,s,w in rows:
             if count>=10000: break
             cur=db.execute('INSERT OR IGNORE INTO auto64_queue VALUES (?,?,?,?)',(a,s,time.time(),json.dumps(w)))
             count+=cur.rowcount
-    return '; '.join(reports)+'; queue '+str(count)
+            added+=cur.rowcount
+            duplicates+=1-cur.rowcount
+    return '; '.join(reports)+'; queue '+str(count),added,duplicates
 
 def auto_loop64():
     while True:
@@ -702,8 +712,11 @@ def auto_loop64():
                 except BlockingIOError: time.sleep(10); continue
                 enabled,last,_=auto_state64()
                 if enabled and time.time()-last>=900:
-                    report=auto_cycle64()
-                    with contextlib.closing(auto_db64()) as db, db: db.execute('UPDATE auto64_state SET last=?,report=? WHERE id=1',(time.time(),report))
+                    with contextlib.closing(auto_db64()) as db, db: db.execute('UPDATE auto64_state SET started=? WHERE id=1',(time.time(),))
+                    try: report,added,duplicates=auto_cycle64()
+                    except Exception as e:
+                        app.logger.exception('Discovery cycle failed'); report,added,duplicates='Cycle failed: '+type(e).__name__,0,0
+                    with contextlib.closing(auto_db64()) as db, db: db.execute('UPDATE auto64_state SET last=?,report=?,cycles=cycles+1,added=?,duplicates=?,started=0 WHERE id=1',(time.time(),report,added,duplicates))
         except Exception: app.logger.exception('V64C discovery failed')
         time.sleep(10)
 
@@ -715,10 +728,11 @@ def auto_api64():
         if request.method=='POST':
             action=(request.get_json(silent=True) or {}).get('action')
             if action not in ('start','stop'): return {'error':'Invalid action'},400
-            db.execute('UPDATE auto64_state SET enabled=?,last=CASE WHEN ? THEN 0 ELSE last END WHERE id=1',(int(action=='start'),int(action=='start')))
+            db.execute('UPDATE auto64_state SET enabled=?,last=CASE WHEN ? THEN 0 ELSE last END WHERE id=1',(int(action=='start'),int(action=='start') and not db.execute('SELECT enabled FROM auto64_state WHERE id=1').fetchone()[0]))
         enabled,last,report=db.execute('SELECT enabled,last,report FROM auto64_state WHERE id=1').fetchone()
         count=db.execute('SELECT COUNT(*) FROM auto64_queue').fetchone()[0]
-    return {'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
+        cycles,added,duplicates,started=db.execute('SELECT cycles,added,duplicates,started FROM auto64_state WHERE id=1').fetchone()
+    return {'cycles':cycles,'added':added,'duplicates':duplicates,'started':started,'server_now':time.time(),'free_bytes':shutil.disk_usage(os.path.dirname(os.path.abspath(DB_PATH))).free,'enabled':bool(enabled),'last':last,'report':report,'queued':count,'interval_seconds':900,'helius_requests':0}
 
 threading.Thread(target=auto_loop64,daemon=True,name='solscope-discovery').start()
 
