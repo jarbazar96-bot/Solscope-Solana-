@@ -653,7 +653,7 @@ import fcntl
 def auto_db64():
     db=sqlite3.connect(DB_PATH,timeout=10)
     db.execute('CREATE TABLE IF NOT EXISTS auto64_state (id INTEGER PRIMARY KEY, enabled INTEGER, last REAL, report TEXT)')
-    db.execute("INSERT OR IGNORE INTO auto64_state VALUES (1,0,0,'Not started')")
+    db.execute("INSERT OR IGNORE INTO auto64_state (id,enabled,last,report) VALUES (1,0,0,'Not started')")
     db.execute('CREATE TABLE IF NOT EXISTS auto64_queue (address TEXT PRIMARY KEY, source TEXT, seen REAL, payload TEXT)')
     cols={r[1] for r in db.execute('PRAGMA table_info(auto64_state)')}
     for name in ('cycles','added','duplicates','started'):
